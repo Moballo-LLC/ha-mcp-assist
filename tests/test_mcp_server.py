@@ -8,12 +8,15 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import math
+import os
+import socket
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
 
 from aiohttp import ClientSession, WSCloseCode, WSMsgType
+from aiohttp.test_utils import make_mocked_request
 import yarl
 from homeassistant.components.weather import WeatherEntityFeature
 from homeassistant.core import SupportsResponse
@@ -22,7 +25,6 @@ from homeassistant.helpers import llm
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_socket import disable_socket, enable_socket
 import voluptuous as vol
 
 import custom_components.mcp_assist.mcp_server as mcp_server_module
@@ -891,14 +893,41 @@ async def test_entity_details_use_home_assistant_local_time(
 
 
 @pytest.mark.asyncio
-async def test_server_start_serves_health_endpoint(
-    hass, profile_entry_factory, system_entry_factory
-) -> None:
-    """Starting the MCP server should expose a working health endpoint."""
+async def test_server_registers_health_route(hass, profile_entry_factory, system_entry_factory):
     system_entry_factory()
     server = MCPServer(hass, 0, profile_entry_factory())
 
-    enable_socket()
+    with patch.object(mcp_server_module.web, "TCPSite", return_value=AsyncMock()) as site:
+        await server.start()
+        try:
+            site.assert_called_once_with(server.runner, "0.0.0.0", server.port)
+            site.return_value.start.assert_awaited_once()
+            request = make_mocked_request("GET", "/health").clone(remote="127.0.0.1")
+            route = await server.app.router.resolve(request)
+            response = await route.handler(request)
+            assert response.status == 200
+            payload = json.loads(response.text)
+            assert payload["status"] == "healthy"
+            assert payload["server"] == "ha-entity-discovery"
+            assert payload["tools_available"] > 0
+        finally:
+            await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_server_start_serves_health_endpoint(
+    hass, profile_entry_factory, system_entry_factory, socket_enabled
+) -> None:
+    """Starting the MCP server should expose a working health endpoint."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        with socket.socket() as probe:
+            try:
+                probe.bind(("0.0.0.0", 0))
+            except PermissionError:
+                pytest.skip("This runner prohibits binding a TCP listener")
+    system_entry_factory()
+    server = MCPServer(hass, 0, profile_entry_factory())
+
     await server.start()
     try:
         assert server.site is not None
@@ -916,7 +945,6 @@ async def test_server_start_serves_health_endpoint(
         assert payload["tools_available"] > 0
     finally:
         await server.stop()
-        disable_socket()
 
 
 @pytest.mark.asyncio
