@@ -112,6 +112,11 @@ pin. Beta releases and yanked distributions are excluded. Discovery failures
 and failures in any matrix row fail the aggregate `Test` check. The workflow
 runs daily so new stable releases enter coverage automatically.
 
+The resolver retries temporary PyPI metadata failures twice, waiting one and
+then two seconds. A missing release (HTTP 404) fails immediately. If the
+lookup fails, the job reports the package, error type or HTTP status, and
+number of attempts.
+
 For each selected Core release, the resolver checks published package metadata
 for a matching `pytest-homeassistant` release. When available, it uses that
 official Core test package. Older releases use a published

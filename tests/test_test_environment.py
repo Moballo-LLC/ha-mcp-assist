@@ -1,14 +1,44 @@
 """Compatibility setup follows the selected release, including moving stable HA."""
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.error import HTTPError, URLError
 
 import pytest
 
 from scripts import test_environment as setup
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError(), URLError("temporary network failure"),
+    HTTPError(None, 503, "unavailable", None, None),
+    HTTPError(None, 429, "too many requests", None, None),
+    io.BytesIO(b'{"info":'),
+])
+def test_fetch_metadata_recovers_from_temporary_failure(monkeypatch, failure):
+    open_url = Mock(side_effect=[failure, io.BytesIO(b'{"info": {}}')])
+    monkeypatch.setattr(setup.urllib.request, "urlopen", open_url)
+    sleep = Mock()
+    monkeypatch.setattr("time.sleep", sleep)
+    assert setup.fetch_metadata(setup.OFFICIAL_HARNESS, "2026.11.3") == {"info": {}}
+    assert open_url.call_args_list == [open_url.call_args] * 2
+    sleep.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(503, 3), (404, 1)])
+def test_fetch_metadata_reports_persistent_failure(monkeypatch, status, attempts):
+    open_url = Mock(side_effect=HTTPError(None, status, "failure", None, None))
+    monkeypatch.setattr(setup.urllib.request, "urlopen", open_url)
+    sleep = Mock()
+    monkeypatch.setattr("time.sleep", sleep)
+    with pytest.raises(ValueError, match=rf"pytest-homeassistant/2026\.11\.3.*HTTP {status}"):
+        setup.fetch_metadata(setup.OFFICIAL_HARNESS, "2026.11.3")
+    assert open_url.call_count == attempts
+    assert sleep.call_count == attempts - 1
 
 
 def package_info(ha: str = "2026.10.1", python: str = ">=3.14") -> dict:

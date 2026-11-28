@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from http.client import IncompleteRead
 import importlib.metadata
 import importlib.util
 import json
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -43,11 +45,24 @@ def release_matrix() -> dict[str, list[str]]:
 def fetch_metadata(package: str, version: str | None = None) -> dict:
     suffix = f"/{version}" if version else ""
     url = f"https://pypi.org/pypi/{package}{suffix}/json"
-    try:
-        with urllib.request.urlopen(url, timeout=10) as response:
-            return json.load(response)
-    except (urllib.error.URLError, ValueError, TimeoutError) as exc:
-        raise ValueError(f"Public package metadata is unavailable for {package}") from exc
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(url, timeout=10) as response:
+                return json.load(response)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead,
+                ValueError) as exc:
+            retry = True
+            reason = type(exc).__name__
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                retry = exc.code in (408, 429) or 500 <= exc.code < 600
+                reason = f"HTTP {exc.code}"
+            if not retry or attempt == 3:
+                raise ValueError(
+                    f"Public package metadata is unavailable for {package}{suffix} "
+                    f"({reason}, attempts: {attempt})"
+                ) from exc
+            time.sleep(attempt)
 
 
 def stable_releases(metadata: dict) -> list[str]:
