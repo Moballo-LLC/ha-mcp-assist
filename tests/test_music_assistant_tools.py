@@ -145,6 +145,7 @@ async def test_play_music_assistant_fails_closed_on_uncertain_search(
     ("library://radio/2", "library://radio/2"),
     ("spotify://track/example", "spotify://track/example"),
     ("https://example.invalid/stream", "https://example.invalid/stream"),
+    (["filesystem_local://radio/Left;Right"], "filesystem_local://radio/Left;Right"),
     ("42", "42"),
     (["library://radio/1", "library://radio/2"], ["library://radio/1", "library://radio/2"]),
     ("library://radio/1;library://radio/2",
@@ -165,6 +166,64 @@ async def test_play_music_assistant_preserves_direct_identifiers(
     assert result["isError"] is False
     assert calls == [("play", {"media_id": expected, "media_type": "radio",
                                 "entity_id": ["media_player.kitchen"]})]
+
+
+@pytest.mark.parametrize("media_type", ["audiobook", "podcast"])
+async def test_play_music_assistant_searches_spoken_media(hass, monkeypatch, media_type):
+    _add_music_assistant_entry(hass)
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    uri = f"example_provider://{media_type}/Spoken\u00a0Word\u200f"
+    calls = _stub_playback_services(hass, {f"{media_type}s": [{"name": "Coast", "uri": uri}]})
+    result = await tool.handle_call("play_music_assistant", {"media_type": media_type, "media_id": "Coast"})
+    assert result["isError"] is False
+    assert [name for name, _ in calls] == ["search", "play"]
+    assert calls[-1][1]["media_id"] == uri
+
+
+async def test_play_music_assistant_uses_folder_uri_without_search(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = _stub_playback_services(hass, None)
+    uri = "filesystem_local--example://folder/Jazz Standards 👩\u200d🎤"
+    for identifier in ("Coast", uri):
+        result = await tool.handle_call("play_music_assistant", {"media_type": "folder", "media_id": identifier})
+        assert result["isError"] is (identifier != uri)
+    assert calls == [("play", {"media_type": "folder", "media_id": uri, "entity_id": ["media_player.kitchen"]})]
+
+
+@pytest.mark.parametrize("character", ["\n", "\x00", "\x85", "\ud800", "\u2028", "\u2029"])
+def test_music_assistant_uri_rejects_controls_and_line_breaks(character):
+    assert not MusicAssistantTool._is_canonical_music_assistant_uri(f"library://track/a{character}b")
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_shuffle_failure_reports_playback_already_started(hass, monkeypatch, available):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = _stub_playback_services(hass, None)
+
+    async def fail_shuffle(call):
+        raise ValueError("shuffle unavailable")
+
+    progress = []
+    monkeypatch.setattr(tool, "_publish_progress", lambda stage, *a, **kw: progress.append((stage, kw)))
+    hass.services.async_remove("media_player", "shuffle_set")
+    if available:
+        hass.services.async_register("media_player", "shuffle_set", fail_shuffle)
+
+    result = await tool.handle_call("play_music_assistant", {
+        "media_type": "track", "media_id": "library://track/2", "shuffle": True,
+    })
+    assert [service for service, _ in calls] == ["play"]
+    message = result["content"][0]["text"].lower()
+    assert result["isError"] is True
+    assert "started" in message and "library://track/2" in message
+    assert "media_player.kitchen" in message
+    assert progress[-1][0] == "tool_complete"
+    assert progress[-1][1]["success"] is False
+    assert ("retry only the shuffle" if available else "shuffle is unavailable") in message
+    assert "do not repeat playback" in message
 
 
 async def test_play_music_assistant_resolves_each_human_readable_list_item(
@@ -534,7 +593,8 @@ def test_music_assistant_search_and_library_schemas_include_library_media_types(
     assert search_types == search_array_types
     assert {"audiobook", "podcast", "playlist"}.issubset(library_types)
     assert {"audiobooks", "podcasts", "playlists"}.issubset(library_types)
-    assert "podcast" not in playback_types
+    assert playback_types == {"track", "album", "artist", "playlist", "radio",
+                              "audiobook", "podcast", "folder"}
     assert "podcasts" not in playback_types
 
 

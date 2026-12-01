@@ -5758,6 +5758,14 @@ def test_toolless_check_retry_does_not_fire_after_tool_results(
     )
 
 
+@pytest.mark.parametrize("tool", ["perform_action", "call_assist_tool"])
+def test_text_tool_error_survives_message_formatting(hass, profile_entry_factory, tool):
+    agent = MCPAssistConversationEntity(hass, profile_entry_factory())
+    result = {"content": [{"type": "text", "text": "Conflicting playback fields."}], "isError": True}
+    formatted = agent._format_tool_result_for_llm(tool, result)
+    assert json.loads(formatted) == {"result": "Conflicting playback fields.", "isError": True}
+
+
 def test_format_tool_result_for_llm_preserves_structured_results_without_binary(
     hass, profile_entry_factory
 ) -> None:

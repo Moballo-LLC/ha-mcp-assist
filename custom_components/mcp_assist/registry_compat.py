@@ -33,3 +33,21 @@ def device_effective_area_id(hass: Any, device: Any) -> str | None:
 
     get_area = getattr(dr, "async_get_effective_area_id", None)
     return get_area(hass, device) if get_area is not None else device.area_id
+
+
+def is_music_assistant_entity(hass: Any, entity_entry: Any) -> bool:
+    """Return whether an entity registry entry belongs to Music Assistant."""
+    if entity_entry is None:
+        return False
+
+    platform = str(getattr(entity_entry, "platform", "") or "").strip()
+    if platform == "music_assistant":
+        return True
+
+    config_entry_id = getattr(entity_entry, "config_entry_id", None)
+    if config_entry_id:
+        config_entry = hass.config_entries.async_get_entry(config_entry_id)
+        if config_entry and config_entry.domain == "music_assistant":
+            return True
+
+    return False

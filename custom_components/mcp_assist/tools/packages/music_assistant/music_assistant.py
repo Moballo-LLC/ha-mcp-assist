@@ -31,10 +31,10 @@ except ImportError:  # pragma: no cover - older Home Assistant versions
 
 from ....const import DOMAIN, MAX_ENTITIES_PER_DISCOVERY
 from ....discovery import EntityDiscovery
+from ....registry_compat import is_music_assistant_entity
 
 _LOGGER = logging.getLogger(__name__)
 
-MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES = ("track", "album", "artist", "playlist", "radio")
 PLAYBACK_SEARCH_LIMIT = 20
 PLAYBACK_SEARCH_TIMEOUT = 15
 PLAYBACK_NAME_LIST_LIMIT = 5
@@ -50,6 +50,7 @@ MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES = (
     "audiobook",
     "podcast",
 )
+MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES = (*MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES, "folder")
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPE_SET = set(MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES)
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPE_TEXT = ", ".join(MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES)
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPE_ALIASES = {
@@ -722,18 +723,20 @@ class MusicAssistantTool:
         """Play media using the Music Assistant integration."""
         if not self.hass.services.has_service("music_assistant", "play_media"):
             return self._text_result(
-                "The Home Assistant Music Assistant integration is not available or does not expose music_assistant.play_media."
+                "The Home Assistant Music Assistant integration is not available or does not expose music_assistant.play_media.",
+                is_error=True,
             )
 
         media_type = str(args.get("media_type") or "").strip().lower()
         if media_type not in MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES:
             return self._text_result(
-                "❌ Error: media_type must be one of track, album, artist, playlist, or radio."
+                "❌ Error: media_type must be one of " + ", ".join(MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES),
+                is_error=True,
             )
 
         normalized_media_id = self._normalize_music_assistant_media_id(args.get("media_id"))
         if normalized_media_id in (None, "", []):
-            return self._text_result("❌ Error: media_id is required.")
+            return self._text_result("❌ Error: media_id is required.", is_error=True)
         requested_media_id = normalized_media_id
 
         try:
@@ -744,7 +747,7 @@ class MusicAssistantTool:
                 media_player=args.get("media_player"),
             )
         except ValueError as err:
-            return self._text_result(f"❌ Error: {err}")
+            return self._text_result(f"❌ Error: {err}", is_error=True)
 
         try:
             if isinstance(normalized_media_id, str) and not (
@@ -824,7 +827,14 @@ class MusicAssistantTool:
                 return_response=False,
             )
 
-            if shuffle_requested and self.hass.services.has_service("media_player", "shuffle_set"):
+        except Exception as err:
+            error_msg = f"Music Assistant playback failed: {err}"
+            _LOGGER.exception(error_msg)
+            return self._text_result(f"❌ Error: {error_msg}", is_error=True)
+
+        shuffle_error = None
+        if shuffle_requested and self.hass.services.has_service("media_player", "shuffle_set"):
+            try:
                 await self.hass.services.async_call(
                     domain="media_player",
                     service="shuffle_set",
@@ -835,16 +845,17 @@ class MusicAssistantTool:
                     blocking=True,
                     return_response=False,
                 )
-        except Exception as err:
-            error_msg = f"Music Assistant playback failed: {err}"
-            _LOGGER.exception(error_msg)
-            return self._text_result(f"❌ Error: {error_msg}")
+            except Exception:
+                _LOGGER.exception("Shuffle failed after Music Assistant playback started")
+                shuffle_error = "Setting shuffle failed. Retry only the shuffle action."
+        elif shuffle_requested:
+            shuffle_error = "Shuffle is unavailable on this installation."
 
         self._publish_progress(
             "tool_complete",
-            "Music Assistant playback started",
+            shuffle_error or "Music Assistant playback started",
             tool="play_music_assistant",
-            success=True,
+            success=shuffle_error is None,
             target_count=len(resolved_player_ids),
         )
 
@@ -862,16 +873,24 @@ class MusicAssistantTool:
         ]
         if resolution_text:
             text_parts.append(resolution_text)
-        if shuffle_requested:
+        if shuffle_error:
+            text_parts.append("Playback targets: " + ", ".join(resolved_player_ids))
+            text_parts.append(f"{shuffle_error} Do not repeat playback.")
+        elif shuffle_requested:
             text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
-        return self._text_result("\n".join(text_parts))
+        return self._text_result("\n".join(text_parts), is_error=shuffle_error is not None)
 
     @staticmethod
     def _is_canonical_music_assistant_uri(value: Any) -> bool:
         """Recognize explicit provider URIs and stream URLs, without guessing IDs."""
-        return isinstance(value, str) and bool(
-            re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s]+", value)
+        if not isinstance(value, str):
+            return False
+        provider, separator, path = value.partition("://")
+        return bool(
+            separator and path and not path[0].isspace()
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", provider)
+            and all(unicodedata.category(char) not in {"Cc", "Cs", "Zl", "Zp"} for char in path)
         )
 
     @staticmethod
@@ -904,6 +923,8 @@ class MusicAssistantTool:
         args: Dict[str, Any],
     ) -> str:
         """Search once and return only a clearly matching canonical media URI."""
+        if media_type == "folder":
+            raise ValueError("Folder names cannot be searched. Supply a Music Assistant folder URI.")
         guidance = "Use search_music_assistant to choose a canonical URI before playback."
         query = self._playback_match_text(name, media_type)
         if not query or len(name) > 256:
@@ -1580,23 +1601,6 @@ class MusicAssistantTool:
             "Multiple Music Assistant instances are configured. Use list_music_assistant_instances and pass config_entry_id or instance."
         )
 
-    def _is_music_assistant_entity(self, entity_entry: Any) -> bool:
-        """Return whether an entity registry entry belongs to Music Assistant."""
-        if entity_entry is None:
-            return False
-
-        platform = str(getattr(entity_entry, "platform", "") or "").strip()
-        if platform == "music_assistant":
-            return True
-
-        config_entry_id = getattr(entity_entry, "config_entry_id", None)
-        if config_entry_id:
-            config_entry = self.hass.config_entries.async_get_entry(config_entry_id)
-            if config_entry and config_entry.domain == "music_assistant":
-                return True
-
-        return False
-
     def _get_music_assistant_player_catalog(self) -> List[Dict[str, Any]]:
         """Build a catalog of exposed Music Assistant players."""
         entity_registry = er.async_get(self.hass)
@@ -1613,7 +1617,7 @@ class MusicAssistantTool:
                 continue
 
             entity_entry = entity_registry.async_get(state_obj.entity_id)
-            if not self._is_music_assistant_entity(entity_entry):
+            if not is_music_assistant_entity(self.hass, entity_entry):
                 continue
 
             entity_context = self.discovery._get_entity_context(

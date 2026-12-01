@@ -36,6 +36,27 @@ For a direct entity target, `perform_action` also accepts a top-level `entity_id
 "entity_id":"light.example_lamp"}`. Use either this shorthand or `target` in
 one call. Both use the same domain and Assist exposure checks.
 
+For playback, choose the service using `domain`. Both services accept a nested
+`media` object containing `media_content_id` and `media_content_type`, the
+same two fields directly in `data`, or their aliases `media_id` and `media_type`.
+This example plays a library album on a compatible player.
+
+```json
+{
+  "domain": "media_player",
+  "action": "play_media",
+  "entity_id": "media_player.speaker",
+  "data": {"media_id": "library://album/1", "media_type": "album"}
+}
+```
+
+The selected service handles the request once. Generic playback needs a
+single ID and its type. With Music Assistant support enabled, use
+`domain: "music_assistant"` for a list of IDs or Music Assistant options such
+as `radio_mode`. Target an exposed Music Assistant player. The media type is optional
+for this service. A Music Assistant URI can be sent by itself. Generic media
+types such as MIME types belong to the player that understands them. Conflicting IDs or types produce a tool error before playback.
+
 On Home Assistant releases with native target exclusions, `target.exclude`
 accepts entity, device, area, floor, and label IDs. For example, turn off a floor
 except the kitchen with `{"domain":"light","action":"turn_off","target":
@@ -394,7 +415,10 @@ Use player names, areas, floors, labels, or entity IDs to narrow ambiguous
 player requests. Search and library browsing support Music Assistant tracks,
 albums, artists, playlists, radio, audiobooks, and podcasts when those media
 types are available from the configured Music Assistant instance.
-For `play_music_assistant`, every human-readable name is searched before
+Use the Music Assistant folder URI, including its provider instance and path,
+for folder playback. Music Assistant can also play audiobooks
+and podcasts by URI or by name. For searchable types, every human-readable
+name passed to `play_music_assistant` is searched before
 playback (up to five names per request, within one 30-second list budget).
 Matching tolerates minor spelling differences and omitted generic type words
 such as "radio" or "station", but requires one clear match with a canonical
@@ -403,7 +427,9 @@ use `search_music_assistant` and choose a result URI to clarify.
 Same-name radio entries from several providers resolve to one URI only when
 exactly one favorite or library copy identifies the user's preferred station;
 otherwise the duplicates remain ambiguous rather than relying on provider order.
-Explicit URIs and numeric IDs retain direct playback. In a list, each
+Explicit URIs and numeric IDs retain direct playback. If a URI contains a
+literal semicolon, pass it in a JSON array, even for a single item. A semicolon
+in a plain string separates multiple identifiers. In a list, each
 human-readable name is searched while canonical URIs and numeric IDs remain
 direct. Name resolution searches at most 20 results with a 15-second timeout
 and uses the selected players' Music Assistant instance.

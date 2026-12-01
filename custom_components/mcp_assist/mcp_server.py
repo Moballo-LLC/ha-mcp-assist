@@ -61,7 +61,7 @@ from .targeting import (
     split_data_target_selectors,
     target_schema,
 )
-from .registry_compat import device_effective_area_id, entity_display_name
+from .registry_compat import device_effective_area_id, entity_display_name, is_music_assistant_entity
 from .llm_tool_result import normalize_llm_tool_result
 from .model_selection import (
     MCP_MODEL_REQUEST_HEADER, ModelResolutionError, REQUEST_MODEL_SELECTION,
@@ -116,6 +116,7 @@ from .runtime_observation import ProviderResponseError, observe
 from .discovery import EntityDiscovery
 from .secret_redaction import redact_exception, redact_secrets
 from .domain_registry import (
+    normalize_play_media_data,
     validate_domain_action,
     validate_service_parameters,
     get_supported_domains,
@@ -4558,44 +4559,31 @@ class MCPServer(
 
         # Validate required parameters
         if not domain:
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "❌ Error: Missing required parameter 'domain'. Use discover_entities to find the correct domain.",
-                    }
-                ]
-            }
+            return self._build_text_tool_result(
+                "❌ Error: Missing required parameter 'domain'. "
+                "Use discover_entities to find the correct domain.",
+                is_error=True,
+            )
 
         if not action:
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "❌ Error: Missing required parameter 'action'. Common actions: turn_on, turn_off, toggle.",
-                    }
-                ]
-            }
+            return self._build_text_tool_result(
+                "❌ Error: Missing required parameter 'action'. "
+                "Common actions: turn_on, turn_off, toggle.",
+                is_error=True,
+            )
 
         if not isinstance(target, dict):
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "❌ Error: 'target' must be an object with entity_id, area_id, floor_id, label_id, or device_id.",
-                    }
-                ]
-            }
+            return self._build_text_tool_result(
+                "❌ Error: 'target' must be an object with entity_id, area_id, "
+                "floor_id, label_id, or device_id.",
+                is_error=True,
+            )
 
         if not isinstance(data, dict):
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "❌ Error: 'data' must be an object of service parameters.",
-                    }
-                ]
-            }
+            return self._build_text_tool_result(
+                "❌ Error: 'data' must be an object of service parameters.",
+                is_error=True,
+            )
 
         target, data, selector_error = split_data_target_selectors(target, data)
         if selector_error:
@@ -4629,14 +4617,25 @@ class MCPServer(
                 "Service validation error: %s",
                 _sanitize_log_value(error_msg),
             )
-            return {"content": [{"type": "text", "text": f"❌ Error: {error_msg}"}]}
+            return self._build_text_tool_result(f"❌ Error: {error_msg}", is_error=True)
 
         # Resolve target (convert areas to entity_ids if needed)
         try:
             resolved_target = await self.resolve_target(target)
-            resolved_target = self._restrict_resolved_target_to_domain(
-                resolved_target, domain
-            )
+            if domain == "music_assistant" and service == "play_media":
+                registry = er.async_get(self.hass)
+                players = [
+                    player for player in resolved_target["entity_id"]
+                    if player.startswith("media_player.")
+                    and is_music_assistant_entity(self.hass, registry.async_get(player))
+                ]
+                explicit = self._normalize_target_values(target.get("entity_id"))
+                remaining_explicit = set(explicit).intersection(resolved_target["entity_id"])
+                if not players or remaining_explicit.difference(players):
+                    raise ValueError("Select an exposed Music Assistant media player.")
+                resolved_target = {"entity_id": players}
+            else:
+                resolved_target = self._restrict_resolved_target_to_domain(resolved_target, domain)
             _LOGGER.debug(
                 "Resolved target: entity_count=%d",
                 len(resolved_target.get("entity_id", [])),
@@ -4644,7 +4643,7 @@ class MCPServer(
         except Exception as err:
             error_msg = f"Failed to resolve target: {err}"
             _LOGGER.error("%s", _sanitize_log_value(error_msg))
-            return {"content": [{"type": "text", "text": f"❌ Error: {error_msg}"}]}
+            return self._build_text_tool_result(f"❌ Error: {error_msg}", is_error=True)
 
         # Home Assistant removed light.color_temp in favor of Kelvin. Convert
         # the common legacy mired form so an older model/tool client does not
@@ -4652,16 +4651,20 @@ class MCPServer(
         if domain == "light" and "color_temp" in data:
             color_temp_error = _migrate_deprecated_light_color_temp(data)
             if color_temp_error:
-                return {
-                    "content": [{"type": "text", "text": f"❌ Error: {color_temp_error}"}]
-                }
+                return self._build_text_tool_result(f"❌ Error: {color_temp_error}", is_error=True)
             _LOGGER.debug("Converted deprecated light color_temp parameter")
+
+        if service == "play_media" and domain in {"media_player", "music_assistant"}:
+            try:
+                data = normalize_play_media_data(domain, data)
+            except ValueError as err:
+                return self._build_text_tool_result(f"❌ Error: {err}", is_error=True)
 
         valid_params, validation_msg = validate_service_parameters(
             domain, service, data
         )
         if not valid_params:
-            return {"content": [{"type": "text", "text": f"❌ Error: {validation_msg}"}]}
+            return self._build_text_tool_result(f"❌ Error: {validation_msg}", is_error=True)
 
         try:
             # Prepare service data
@@ -4749,7 +4752,7 @@ class MCPServer(
         except Exception as err:
             error_msg = f"Service call failed: {redact_exception(err)}"
             _LOGGER.error("Service call failed (%s)", type(err).__name__)
-            return {"content": [{"type": "text", "text": f"❌ Error: {error_msg}"}]}
+            return self._build_text_tool_result(f"❌ Error: {error_msg}", is_error=True)
 
     def _get_action_state_expectation(
         self, domain: str, service: str, action_data: Dict[str, Any] | None = None
