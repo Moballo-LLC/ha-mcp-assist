@@ -172,7 +172,7 @@ async def test_play_music_assistant_searches_spoken_media(hass, monkeypatch, med
     _add_music_assistant_entry(hass)
     tool = MusicAssistantTool(hass)
     _stub_target_resolution(tool, monkeypatch)
-    uri = f"library://{media_type}/2"
+    uri = f"example_provider://{media_type}/Spoken Word"
     calls = _stub_playback_services(hass, {f"{media_type}s": [{"name": "Coast", "uri": uri}]})
     result = await tool.handle_call("play_music_assistant", {"media_type": media_type, "media_id": "Coast"})
     assert result["isError"] is False
@@ -184,7 +184,7 @@ async def test_play_music_assistant_uses_folder_uri_without_search(hass, monkeyp
     tool = MusicAssistantTool(hass)
     _stub_target_resolution(tool, monkeypatch)
     calls = _stub_playback_services(hass, None)
-    uri = "example://folder/2"
+    uri = "filesystem_local--example://folder/Jazz Standards"
     for identifier in ("Coast", uri):
         result = await tool.handle_call("play_music_assistant", {"media_type": "folder", "media_id": identifier})
         assert result["isError"] is (identifier != uri)
@@ -200,6 +200,8 @@ async def test_shuffle_failure_reports_playback_already_started(hass, monkeypatc
     async def fail_shuffle(call):
         raise ValueError("shuffle unavailable")
 
+    progress = []
+    monkeypatch.setattr(tool, "_publish_progress", lambda stage, *a, **kw: progress.append((stage, kw)))
     hass.services.async_remove("media_player", "shuffle_set")
     if available:
         hass.services.async_register("media_player", "shuffle_set", fail_shuffle)
@@ -209,7 +211,11 @@ async def test_shuffle_failure_reports_playback_already_started(hass, monkeypatc
     })
     assert [service for service, _ in calls] == ["play"]
     message = result["content"][0]["text"].lower()
-    assert "started" in message
+    assert result["isError"] is True
+    assert "started" in message and "library://track/2" in message
+    assert "media_player.kitchen" in message
+    assert progress[-1][0] == "tool_complete"
+    assert progress[-1][1]["success"] is False
     assert ("retry only the shuffle" if available else "shuffle is unavailable") in message
 
 

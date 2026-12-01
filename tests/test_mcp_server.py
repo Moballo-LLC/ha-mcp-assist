@@ -2701,6 +2701,7 @@ async def test_play_media_normalizes_for_selected_service(
     ({"media_id": "one", "media": {"media_content_id": "two"}}, "Conflicting playback"),
     ({"media_id": ["one", "two"], "media_type": "album"}, "single media ID"),
     ({"media_id": "one"}, "media_content_type"),
+    ({"username": "example", "media_id": "one"}, "music_assistant.play_media"),
     ({"radio_mode": True, "media_id": "one", "media_type": "album"}, "music_assistant.play_media"),
 ])
 async def test_invalid_play_media_returns_tool_error(
@@ -2779,6 +2780,41 @@ async def test_music_assistant_play_media_filters_area_and_rejects_mixed_explici
     result = await server.tool_perform_action({**args, "entity_id": entities})
     assert result["isError"] is True
     assert calls == [[player.entity_id]]
+
+
+async def test_music_assistant_play_media_excludes_explicit_player(
+    hass, profile_entry_factory, system_entry_factory, monkeypatch
+):
+    from custom_components.mcp_assist.targeting import async_extract_excluded_entity_ids
+
+    system_entry_factory(data={CONF_ENABLE_MUSIC_ASSISTANT_SUPPORT: True})
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    registry = er.async_get(hass)
+    players = [
+        registry.async_get_or_create("media_player", "music_assistant", name).entity_id
+        for name in ("lounge", "office")
+    ]
+    for player in players:
+        hass.states.async_set(player, "idle")
+    monkeypatch.setattr(mcp_server_module, "async_should_expose", lambda *args: True)
+    monkeypatch.setattr("custom_components.mcp_assist.targeting.async_should_expose", lambda *a: True)
+    calls = []
+
+    async def play(call):
+        calls.append(call.data["entity_id"])
+
+    hass.services.async_register("music_assistant", "play_media", play)
+    result = await server.tool_perform_action({
+        "domain": "music_assistant", "action": "play_media",
+        "target": {"entity_id": players, "exclude": {"entity_id": players[1]}},
+        "data": {"media_id": "library://album/1"},
+    })
+    if async_extract_excluded_entity_ids is None:
+        assert result["isError"] is True
+        assert calls == []
+    else:
+        assert not result.get("isError")
+        assert calls == [[players[0]]]
 
 
 @pytest.mark.asyncio

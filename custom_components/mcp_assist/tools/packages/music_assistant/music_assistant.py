@@ -832,8 +832,8 @@ class MusicAssistantTool:
             _LOGGER.exception(error_msg)
             return self._text_result(f"❌ Error: {error_msg}", is_error=True)
 
-        shuffle_available = self.hass.services.has_service("media_player", "shuffle_set")
-        if shuffle_requested and shuffle_available:
+        shuffle_error = None
+        if shuffle_requested and self.hass.services.has_service("media_player", "shuffle_set"):
             try:
                 await self.hass.services.async_call(
                     domain="media_player",
@@ -847,16 +847,15 @@ class MusicAssistantTool:
                 )
             except Exception:
                 _LOGGER.exception("Shuffle failed after Music Assistant playback started")
-                return self._text_result(
-                    "Playback started, but setting shuffle failed. Retry only the shuffle action.",
-                    is_error=True,
-                )
+                shuffle_error = "Setting shuffle failed. Retry only the shuffle action."
+        elif shuffle_requested:
+            shuffle_error = "Shuffle is unavailable on this installation."
 
         self._publish_progress(
             "tool_complete",
-            "Music Assistant playback started",
+            shuffle_error or "Music Assistant playback started",
             tool="play_music_assistant",
-            success=True,
+            success=shuffle_error is None,
             target_count=len(resolved_player_ids),
         )
 
@@ -874,19 +873,23 @@ class MusicAssistantTool:
         ]
         if resolution_text:
             text_parts.append(resolution_text)
-        if shuffle_requested:
-            if shuffle_available:
-                text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
-            else:
-                text_parts.append("Shuffle is unavailable on this installation.")
+        if shuffle_error:
+            text_parts.append("Playback targets: " + ", ".join(resolved_player_ids))
+            text_parts.append(shuffle_error)
+        elif shuffle_requested:
+            text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
-        return self._text_result("\n".join(text_parts))
+        return self._text_result("\n".join(text_parts), is_error=shuffle_error is not None)
 
     @staticmethod
     def _is_canonical_music_assistant_uri(value: Any) -> bool:
         """Recognize explicit provider URIs and stream URLs, without guessing IDs."""
-        return isinstance(value, str) and bool(
-            re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s]+", value)
+        if not isinstance(value, str) or not value.isprintable():
+            return False
+        provider, separator, path = value.partition("://")
+        return bool(
+            separator and path and not path[0].isspace()
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", provider)
         )
 
     @staticmethod

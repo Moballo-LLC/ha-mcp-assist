@@ -956,8 +956,8 @@ def normalize_play_media_data(domain: str, data: dict[str, Any]) -> dict[str, An
         raise ValueError("Put playback options alongside the media object in data.")
 
     music_assistant = domain == "music_assistant"
-    if not music_assistant and {"artist", "album", "radio_mode"} & data.keys():
-        raise ValueError("Use music_assistant.play_media for artist, album, or radio_mode.")
+    if not music_assistant and {"artist", "album", "radio_mode", "username"} & data.keys():
+        raise ValueError("Use music_assistant.play_media for artist, album, radio_mode, or username.")
     if music_assistant and {"announce", "extra"} & data.keys():
         raise ValueError("Use media_player.play_media for announce or extra.")
     for short, native in pairs:
@@ -1159,6 +1159,7 @@ __all__ = [
     "validate_response_service",
     "map_action_to_service",
     "get_service_parameters",
+    "normalize_play_media_data",
     "validate_service_parameters",
     "get_response_services",
     "get_domains_by_type",

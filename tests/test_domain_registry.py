@@ -148,3 +148,9 @@ def test_generic_playback_preserves_native_types_and_options(shape):
         assert validated["media_content_id"] == native["media_content_id"]
         assert validated["announce"] is True
         assert validated["extra"] == options["extra"]
+
+
+@pytest.mark.parametrize("option", [{"announce": True}, {"extra": {}}])
+def test_music_assistant_rejects_generic_playback_options(option):
+    with pytest.raises(ValueError, match="media_player.play_media"):
+        normalize_play_media_data("music_assistant", {"media_id": "1", **option})

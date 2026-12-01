@@ -54,7 +54,8 @@ The selected service handles the request once. Generic playback needs a
 single ID and its type. With Music Assistant support enabled, use
 `domain: "music_assistant"` for a list of IDs or Music Assistant options such
 as `radio_mode`. Target an exposed Music Assistant player. The media type is optional
-for this service. Conflicting IDs or types produce a tool error before playback.
+for this service. A Music Assistant URI can be sent by itself. Generic media
+types such as MIME types belong to the player that understands them. Conflicting IDs or types produce a tool error before playback.
 
 On Home Assistant releases with native target exclusions, `target.exclude`
 accepts entity, device, area, floor, and label IDs. For example, turn off a floor
@@ -414,7 +415,8 @@ Use player names, areas, floors, labels, or entity IDs to narrow ambiguous
 player requests. Search and library browsing support Music Assistant tracks,
 albums, artists, playlists, radio, audiobooks, and podcasts when those media
 types are available from the configured Music Assistant instance.
-Use a folder URI for folder playback. Music Assistant can also play audiobooks
+Use the Music Assistant folder URI, including its provider instance and path,
+for folder playback. Music Assistant can also play audiobooks
 and podcasts by URI or by name. For searchable types, every human-readable
 name passed to `play_music_assistant` is searched before
 playback (up to five names per request, within one 30-second list budget).
