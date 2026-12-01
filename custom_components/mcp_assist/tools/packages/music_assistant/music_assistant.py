@@ -875,7 +875,7 @@ class MusicAssistantTool:
             text_parts.append(resolution_text)
         if shuffle_error:
             text_parts.append("Playback targets: " + ", ".join(resolved_player_ids))
-            text_parts.append(shuffle_error)
+            text_parts.append(f"{shuffle_error} Do not repeat playback.")
         elif shuffle_requested:
             text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
@@ -884,12 +884,13 @@ class MusicAssistantTool:
     @staticmethod
     def _is_canonical_music_assistant_uri(value: Any) -> bool:
         """Recognize explicit provider URIs and stream URLs, without guessing IDs."""
-        if not isinstance(value, str) or not value.isprintable():
+        if not isinstance(value, str):
             return False
         provider, separator, path = value.partition("://")
         return bool(
             separator and path and not path[0].isspace()
             and re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", provider)
+            and all(unicodedata.category(char) not in {"Cc", "Cs", "Zl", "Zp"} for char in path)
         )
 
     @staticmethod

@@ -427,7 +427,9 @@ use `search_music_assistant` and choose a result URI to clarify.
 Same-name radio entries from several providers resolve to one URI only when
 exactly one favorite or library copy identifies the user's preferred station;
 otherwise the duplicates remain ambiguous rather than relying on provider order.
-Explicit URIs and numeric IDs retain direct playback. In a list, each
+Explicit URIs and numeric IDs retain direct playback. If a URI contains a
+literal semicolon, pass it in a JSON array, even for a single item. A semicolon
+in a plain string separates multiple identifiers. In a list, each
 human-readable name is searched while canonical URIs and numeric IDs remain
 direct. Name resolution searches at most 20 results with a 15-second timeout
 and uses the selected players' Music Assistant instance.
