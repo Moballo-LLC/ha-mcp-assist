@@ -950,9 +950,9 @@ def normalize_play_media_data(domain: str, data: dict[str, Any]) -> dict[str, An
         raise ValueError("Use a media object with media_content_id and media_content_type.")
 
     pairs = (("media_id", "media_content_id"), ("media_type", "media_content_type"))
-    selector_fields = {"entity_id", "metadata", "media_id", "media_type",
-                       "media_content_id", "media_content_type"}
-    if media.keys() - selector_fields:
+    # Core ignores selector display metadata. Playback options belong in service data.
+    options = {"announce", "extra", "enqueue", "artist", "album", "radio_mode", "username"}
+    if options.intersection(media):
         raise ValueError("Put playback options alongside the media object in data.")
 
     music_assistant = domain == "music_assistant"

@@ -414,7 +414,9 @@ Use player names, areas, floors, labels, or entity IDs to narrow ambiguous
 player requests. Search and library browsing support Music Assistant tracks,
 albums, artists, playlists, radio, audiobooks, and podcasts when those media
 types are available from the configured Music Assistant instance.
-For `play_music_assistant`, every human-readable name is searched before
+Use a folder URI for folder playback. Music Assistant can also play audiobooks
+and podcasts by URI or by name. For searchable types, every human-readable
+name passed to `play_music_assistant` is searched before
 playback (up to five names per request, within one 30-second list budget).
 Matching tolerates minor spelling differences and omitted generic type words
 such as "radio" or "station", but requires one clear match with a canonical

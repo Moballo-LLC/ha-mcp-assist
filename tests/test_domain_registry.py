@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from homeassistant.components.media_player import MEDIA_PLAYER_PLAY_MEDIA_SCHEMA
+from homeassistant.components.media_player.const import MediaType
+from homeassistant.helpers import config_validation as cv
+import pytest
+
 from custom_components.mcp_assist.domain_registry import (
+    normalize_play_media_data,
     get_response_services,
     map_action_to_service,
     validate_domain_action,
@@ -122,3 +128,23 @@ def test_get_response_services_uses_registry_metadata() -> None:
     """Response-returning services should come from registry metadata."""
     assert "browse_media" in get_response_services("media_player")
     assert "get_events" in get_response_services("calendar")
+
+
+@pytest.mark.parametrize("shape", ["flat", "aliases", "selector"])
+def test_generic_playback_preserves_native_types_and_options(shape):
+    schema = cv.make_entity_service_schema(MEDIA_PLAYER_PLAY_MEDIA_SCHEMA)
+    for media_type in [*MediaType, "application/vnd.apple.mpegurl"]:
+        native = {"media_content_id": "example://media/1", "media_content_type": str(media_type)}
+        aliases = {"media_id": native["media_content_id"], "media_type": str(media_type)}
+        payload = {
+            "flat": native,
+            "aliases": aliases,
+            "selector": {"media": {**native, "metadata": {}, "title": "Example"}},
+        }[shape]
+        options = {"announce": True, "extra": {"title": "Example"}}
+        data = normalize_play_media_data("media_player", {**payload, **options})
+        validated = schema({"entity_id": "media_player.speaker", **data})
+        assert validated["media_content_type"] == native["media_content_type"]
+        assert validated["media_content_id"] == native["media_content_id"]
+        assert validated["announce"] is True
+        assert validated["extra"] == options["extra"]

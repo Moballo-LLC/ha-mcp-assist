@@ -35,7 +35,6 @@ from ....registry_compat import is_music_assistant_entity
 
 _LOGGER = logging.getLogger(__name__)
 
-MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES = ("track", "album", "artist", "playlist", "radio")
 PLAYBACK_SEARCH_LIMIT = 20
 PLAYBACK_SEARCH_TIMEOUT = 15
 PLAYBACK_NAME_LIST_LIMIT = 5
@@ -51,6 +50,7 @@ MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES = (
     "audiobook",
     "podcast",
 )
+MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES = (*MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES, "folder")
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPE_SET = set(MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES)
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPE_TEXT = ", ".join(MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES)
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPE_ALIASES = {
@@ -723,18 +723,20 @@ class MusicAssistantTool:
         """Play media using the Music Assistant integration."""
         if not self.hass.services.has_service("music_assistant", "play_media"):
             return self._text_result(
-                "The Home Assistant Music Assistant integration is not available or does not expose music_assistant.play_media."
+                "The Home Assistant Music Assistant integration is not available or does not expose music_assistant.play_media.",
+                is_error=True,
             )
 
         media_type = str(args.get("media_type") or "").strip().lower()
         if media_type not in MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES:
             return self._text_result(
-                "❌ Error: media_type must be one of track, album, artist, playlist, or radio."
+                "❌ Error: media_type must be one of " + ", ".join(MUSIC_ASSISTANT_PLAYBACK_MEDIA_TYPES),
+                is_error=True,
             )
 
         normalized_media_id = self._normalize_music_assistant_media_id(args.get("media_id"))
         if normalized_media_id in (None, "", []):
-            return self._text_result("❌ Error: media_id is required.")
+            return self._text_result("❌ Error: media_id is required.", is_error=True)
         requested_media_id = normalized_media_id
 
         try:
@@ -745,7 +747,7 @@ class MusicAssistantTool:
                 media_player=args.get("media_player"),
             )
         except ValueError as err:
-            return self._text_result(f"❌ Error: {err}")
+            return self._text_result(f"❌ Error: {err}", is_error=True)
 
         try:
             if isinstance(normalized_media_id, str) and not (
@@ -825,7 +827,14 @@ class MusicAssistantTool:
                 return_response=False,
             )
 
-            if shuffle_requested and self.hass.services.has_service("media_player", "shuffle_set"):
+        except Exception as err:
+            error_msg = f"Music Assistant playback failed: {err}"
+            _LOGGER.exception(error_msg)
+            return self._text_result(f"❌ Error: {error_msg}", is_error=True)
+
+        shuffle_available = self.hass.services.has_service("media_player", "shuffle_set")
+        if shuffle_requested and shuffle_available:
+            try:
                 await self.hass.services.async_call(
                     domain="media_player",
                     service="shuffle_set",
@@ -836,10 +845,12 @@ class MusicAssistantTool:
                     blocking=True,
                     return_response=False,
                 )
-        except Exception as err:
-            error_msg = f"Music Assistant playback failed: {err}"
-            _LOGGER.exception(error_msg)
-            return self._text_result(f"❌ Error: {error_msg}")
+            except Exception:
+                _LOGGER.exception("Shuffle failed after Music Assistant playback started")
+                return self._text_result(
+                    "Playback started, but setting shuffle failed. Retry only the shuffle action.",
+                    is_error=True,
+                )
 
         self._publish_progress(
             "tool_complete",
@@ -864,7 +875,10 @@ class MusicAssistantTool:
         if resolution_text:
             text_parts.append(resolution_text)
         if shuffle_requested:
-            text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
+            if shuffle_available:
+                text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
+            else:
+                text_parts.append("Shuffle is unavailable on this installation.")
 
         return self._text_result("\n".join(text_parts))
 
@@ -905,6 +919,8 @@ class MusicAssistantTool:
         args: Dict[str, Any],
     ) -> str:
         """Search once and return only a clearly matching canonical media URI."""
+        if media_type == "folder":
+            raise ValueError("Folder names cannot be searched. Supply a Music Assistant folder URI.")
         guidance = "Use search_music_assistant to choose a canonical URI before playback."
         query = self._playback_match_text(name, media_type)
         if not query or len(name) > 256:
