@@ -36,6 +36,26 @@ For a direct entity target, `perform_action` also accepts a top-level `entity_id
 "entity_id":"light.example_lamp"}`. Use either this shorthand or `target` in
 one call. Both use the same domain and Assist exposure checks.
 
+For playback, choose the service using `domain`. Both services accept a nested
+`media` object containing `media_content_id` and `media_content_type`, the
+same two fields directly in `data`, or their aliases `media_id` and `media_type`.
+This example plays a library album on a compatible player.
+
+```json
+{
+  "domain": "media_player",
+  "action": "play_media",
+  "entity_id": "media_player.speaker",
+  "data": {"media_id": "library://album/1", "media_type": "album"}
+}
+```
+
+The selected service handles the request once. Generic playback needs a
+single ID and its type. With Music Assistant support enabled, use
+`domain: "music_assistant"` for a list of IDs or Music Assistant options such
+as `radio_mode`. Target an exposed Music Assistant player. The media type is optional
+for this service. Conflicting IDs or types produce a tool error before playback.
+
 On Home Assistant releases with native target exclusions, `target.exclude`
 accepts entity, device, area, floor, and label IDs. For example, turn off a floor
 except the kitchen with `{"domain":"light","action":"turn_off","target":

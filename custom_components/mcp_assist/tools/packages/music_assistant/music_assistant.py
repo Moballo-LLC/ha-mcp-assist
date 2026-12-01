@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover - older Home Assistant versions
 
 from ....const import DOMAIN, MAX_ENTITIES_PER_DISCOVERY
 from ....discovery import EntityDiscovery
+from ....registry_compat import is_music_assistant_entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1580,23 +1581,6 @@ class MusicAssistantTool:
             "Multiple Music Assistant instances are configured. Use list_music_assistant_instances and pass config_entry_id or instance."
         )
 
-    def _is_music_assistant_entity(self, entity_entry: Any) -> bool:
-        """Return whether an entity registry entry belongs to Music Assistant."""
-        if entity_entry is None:
-            return False
-
-        platform = str(getattr(entity_entry, "platform", "") or "").strip()
-        if platform == "music_assistant":
-            return True
-
-        config_entry_id = getattr(entity_entry, "config_entry_id", None)
-        if config_entry_id:
-            config_entry = self.hass.config_entries.async_get_entry(config_entry_id)
-            if config_entry and config_entry.domain == "music_assistant":
-                return True
-
-        return False
-
     def _get_music_assistant_player_catalog(self) -> List[Dict[str, Any]]:
         """Build a catalog of exposed Music Assistant players."""
         entity_registry = er.async_get(self.hass)
@@ -1613,7 +1597,7 @@ class MusicAssistantTool:
                 continue
 
             entity_entry = entity_registry.async_get(state_obj.entity_id)
-            if not self._is_music_assistant_entity(entity_entry):
+            if not is_music_assistant_entity(self.hass, entity_entry):
                 continue
 
             entity_context = self.discovery._get_entity_context(

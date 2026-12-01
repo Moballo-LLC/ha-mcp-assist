@@ -3785,7 +3785,10 @@ class MCPAssistConversationEntity(ConversationEntity):
 
         simple_text = self._extract_simple_text_result(result)
         if simple_text is not None:
-            return self._compact_tool_result_for_llm(tool_name, simple_text)
+            text = self._compact_tool_result_for_llm(tool_name, simple_text)
+            if result.get("isError"):
+                return json.dumps({"isError": True, "result": text}, ensure_ascii=False)
+            return text
 
         if "result" in result and not any(
             key in result for key in ("content", "structuredContent", "isError", "_meta")

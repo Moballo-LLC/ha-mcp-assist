@@ -224,7 +224,10 @@ DOMAIN_REGISTRY = {
             "volume_set": {"required": ["volume_level"]},
             "volume_mute": {"required": ["is_volume_muted"]},
             "media_seek": {"required": ["seek_position"]},
-            "play_media": {"required": ["media"], "optional": ["enqueue", "announce"]},
+            "play_media": {
+                "required": ["media_content_id", "media_content_type"],
+                "optional": ["enqueue", "announce", "extra"],
+            },
             "select_source": {"required": ["source"]},
             "select_sound_mode": {"optional": ["sound_mode"]},
             "shuffle_set": {"required": ["shuffle"]},
@@ -937,6 +940,41 @@ def get_service_parameters(domain: str, service: str) -> Dict[str, List[str]]:
         "required": params.get("required", []),
         "optional": params.get("optional", []),
     }
+
+
+def normalize_play_media_data(domain: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Translate playback fields for the selected service, preserving outer options."""
+    normalized = data.copy()
+    media = normalized.pop("media", {})
+    if not isinstance(media, dict):
+        raise ValueError("Use a media object with media_content_id and media_content_type.")
+
+    pairs = (("media_id", "media_content_id"), ("media_type", "media_content_type"))
+    selector_fields = {"entity_id", "metadata", "media_id", "media_type",
+                       "media_content_id", "media_content_type"}
+    if media.keys() - selector_fields:
+        raise ValueError("Put playback options alongside the media object in data.")
+
+    music_assistant = domain == "music_assistant"
+    if not music_assistant and {"artist", "album", "radio_mode"} & data.keys():
+        raise ValueError("Use music_assistant.play_media for artist, album, or radio_mode.")
+    if music_assistant and {"announce", "extra"} & data.keys():
+        raise ValueError("Use media_player.play_media for announce or extra.")
+    for short, native in pairs:
+        values = [
+            source[key] for source in (data, media) for key in (short, native) if key in source
+        ]
+        if not values:
+            continue
+        value = values[0]
+        if any(other != value for other in values[1:]):
+            raise ValueError(f"Conflicting playback fields for {native}. Supply one value.")
+        if short == "media_id" and not music_assistant and isinstance(value, list):
+            raise ValueError("Use a single media ID, or music_assistant.play_media for a list.")
+        normalized.pop(short, None)
+        normalized.pop(native, None)
+        normalized[short if music_assistant else native] = value
+    return normalized
 
 
 def validate_service_parameters(

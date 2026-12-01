@@ -2667,6 +2667,120 @@ async def test_tool_perform_action_converts_legacy_light_color_temperature(
     )
 
 
+@pytest.mark.parametrize("domain", ["media_player", "music_assistant"])
+@pytest.mark.parametrize("shape", ["flat", "nested", "aliases"])
+async def test_play_media_normalizes_for_selected_service(
+    hass, profile_entry_factory, system_entry_factory, monkeypatch, domain, shape
+):
+    system_entry_factory(data={CONF_ENABLE_MUSIC_ASSISTANT_SUPPORT: True})
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    player = er.async_get(hass).async_get_or_create("media_player", "music_assistant", "speaker")
+    hass.states.async_set(player.entity_id, "idle")
+    monkeypatch.setattr(mcp_server_module, "async_should_expose", lambda *args: True)
+    flat = {"media_content_id": "library://album/109", "media_content_type": "album"}
+    aliases = {"media_id": "library://album/109", "media_type": "album"}
+    shapes = {"flat": flat, "aliases": aliases, "nested": {"media": {**flat, "metadata": {}}}}
+    calls = []
+
+    async def play(call):
+        calls.append(dict(call.data))
+
+    hass.services.async_register(domain, "play_media", play)
+    result = await server.tool_perform_action({
+        "domain": domain, "action": "play_media", "entity_id": player.entity_id,
+        "data": {**shapes[shape], "enqueue": "next"},
+    })
+    assert not result.get("isError")
+    expected = aliases if domain == "music_assistant" else flat
+    assert calls == [{**expected, "enqueue": "next", "entity_id": [player.entity_id]}]
+
+
+@pytest.mark.parametrize(("data", "message"), [
+    ({"media": "library://album/1"}, "media object"),
+    ({"media": {"radio_mode": True}}, "alongside the media object"),
+    ({"media_id": "one", "media": {"media_content_id": "two"}}, "Conflicting playback"),
+    ({"media_id": ["one", "two"], "media_type": "album"}, "single media ID"),
+    ({"media_id": "one"}, "media_content_type"),
+    ({"radio_mode": True, "media_id": "one", "media_type": "album"}, "music_assistant.play_media"),
+])
+async def test_invalid_play_media_returns_tool_error(
+    hass, profile_entry_factory, system_entry_factory, monkeypatch, data, message
+):
+    system_entry_factory()
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    hass.states.async_set("media_player.speaker", "idle")
+    monkeypatch.setattr(mcp_server_module, "async_should_expose", lambda *args: True)
+    service = AsyncMock()
+    hass.services.async_register("media_player", "play_media", service)
+    result = await server.tool_perform_action({
+        "domain": "media_player", "action": "play_media",
+        "entity_id": "media_player.speaker", "data": data,
+    })
+    assert result["isError"] is True
+    assert message in result["content"][0]["text"]
+    service.assert_not_called()
+
+
+@pytest.mark.parametrize(("enabled", "platform", "exposed", "error"), [
+    (False, "music_assistant", True, "disabled"),
+    (True, "other", True, "Music Assistant media player"),
+    (True, "music_assistant", False, "not exposed"),
+    (True, "music_assistant", True, None),
+])
+async def test_music_assistant_play_media_list_respects_target_and_toggle(
+    hass, profile_entry_factory, system_entry_factory, monkeypatch, enabled, platform, exposed, error
+):
+    system_entry_factory(data={CONF_ENABLE_MUSIC_ASSISTANT_SUPPORT: enabled})
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    player = er.async_get(hass).async_get_or_create("media_player", platform, "speaker")
+    hass.states.async_set(player.entity_id, "idle")
+    monkeypatch.setattr(mcp_server_module, "async_should_expose", lambda *args: exposed)
+    data = {"media_id": ["library://album/1", "library://album/2"], "radio_mode": True}
+    calls = []
+
+    async def play(call):
+        calls.append(dict(call.data))
+
+    hass.services.async_register("music_assistant", "play_media", play)
+    result = await server.tool_perform_action({
+        "domain": "music_assistant", "action": "play_media", "entity_id": player.entity_id,
+        "data": data,
+    })
+    if error:
+        assert result["isError"] is True
+        assert error in result["content"][0]["text"]
+        assert calls == []
+    else:
+        assert calls == [{**data, "entity_id": [player.entity_id]}]
+
+
+async def test_music_assistant_play_media_filters_area_and_rejects_mixed_explicit_players(
+    hass, profile_entry_factory, system_entry_factory, monkeypatch
+):
+    system_entry_factory(data={CONF_ENABLE_MUSIC_ASSISTANT_SUPPORT: True})
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    registry = er.async_get(hass)
+    player = registry.async_get_or_create("media_player", "music_assistant", "speaker")
+    other = registry.async_get_or_create("media_player", "other", "tv")
+    entities = [player.entity_id, other.entity_id]
+    for entity_id in entities:
+        hass.states.async_set(entity_id, "idle")
+    monkeypatch.setattr(mcp_server_module, "async_should_expose", lambda *args: True)
+    server._find_exposed_entities_for_target = Mock(return_value={"area_id": set(entities)})
+    calls = []
+
+    async def play(call):
+        calls.append(call.data["entity_id"])
+
+    hass.services.async_register("music_assistant", "play_media", play)
+    args = {"domain": "music_assistant", "action": "play_media", "data": {"media_id": "album"}}
+    result = await server.tool_perform_action({**args, "target": {"area_id": "lounge"}})
+    assert not result.get("isError")
+    result = await server.tool_perform_action({**args, "entity_id": entities})
+    assert result["isError"] is True
+    assert calls == [[player.entity_id]]
+
+
 @pytest.mark.asyncio
 async def test_tool_perform_action_returns_response_capable_service_payload(
     hass, profile_entry_factory, system_entry_factory
