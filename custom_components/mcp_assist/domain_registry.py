@@ -447,6 +447,28 @@ DOMAIN_REGISTRY = {
         },
         "description": "Timer helpers",
     },
+    "timer_list": {
+        # Home Assistant 2026.12+: several countdown timers in one entity, such as
+        # an Assist satellite's voice timers. Earlier releases have no entities here.
+        "type": TYPE_CONTROLLABLE,
+        "priority": PRIORITY_STANDARD,
+        "services": [
+            "create_timer", "pause_timer", "unpause_timer", "cancel_timer",
+            "finish_timer", "add_time", "subtract_time", "remove_timer", "get_timers",
+        ],
+        "parameters": {
+            "create_timer": {"required": ["duration"], "optional": ["name"]},
+            "pause_timer": {"required": ["timer_id"]},
+            "unpause_timer": {"required": ["timer_id"]},
+            "cancel_timer": {"required": ["timer_id"]},
+            "finish_timer": {"required": ["timer_id"]},
+            "add_time": {"required": ["timer_id", "duration"]},
+            "subtract_time": {"required": ["timer_id", "duration"]},
+            "remove_timer": {"required": ["timer_id"]},
+            "get_timers": {"optional": ["status"]},
+        },
+        "description": "Timer lists (voice satellite timers)",
+    },
     "counter": {
         "type": TYPE_CONTROLLABLE,
         "priority": PRIORITY_STANDARD,
@@ -773,6 +795,19 @@ DOMAIN_ACTION_ALIASES = {
     },
     "timer": {
         "stop": "cancel",
+    },
+    "timer_list": {
+        "start": "create_timer",
+        "create": "create_timer",
+        "pause": "pause_timer",
+        "resume": "unpause_timer",
+        "unpause": "unpause_timer",
+        "cancel": "cancel_timer",
+        "stop": "cancel_timer",
+        "finish": "finish_timer",
+        "remove": "remove_timer",
+        "delete": "remove_timer",
+        "list": "get_timers",
     },
     "climate": {
         "heat": "set_hvac_mode",

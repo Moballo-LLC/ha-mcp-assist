@@ -95,6 +95,13 @@ Recommendations:
 - Avoid sharing screenshots or logs that contain user, location, or entity
   details unless they are redacted.
 
+Native Assist Bridge calls made from an MCP Assist conversation carry that
+conversation's Home Assistant user, language, originating device, and agent ID
+to Home Assistant's own Assist tools, as built-in conversation agents do. On Home
+Assistant 2026.12+, a delayed command runs later as a new conversation on the
+same agent, with that device. Calls from external MCP clients never carry a
+device or agent identity.
+
 `get_entity_statistics` can read an exposed entity's optional `recorder_coverage`
 attribute. Its allowlisted fields, including a `note` of up to 1,200 characters,
 appear in `structuredContent.source_coverage`. The conversation agent serializes

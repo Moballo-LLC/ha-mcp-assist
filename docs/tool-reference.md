@@ -31,6 +31,14 @@ tool result. For lights, legacy `color_temp` values are migrated to
 `color_temp_kelvin`: values from 100 through 1000 are treated as mireds, while
 larger values are treated as Kelvin supplied under the old key.
 
+On Home Assistant 2026.12+, `perform_action` supports `timer_list` entities,
+such as a voice satellite's timer list: `create_timer` (`duration`, optional
+`name`), `get_timers` (optional `status`), and `pause_timer`, `unpause_timer`,
+`cancel_timer`, `finish_timer`, `remove_timer`, `add_time`, and `subtract_time`,
+which take a `timer_id` from `create_timer` or `get_timers`. `timer` helpers keep
+their own `start`, `pause`, `cancel`, `finish`, and `change` actions. On 2026.12+,
+`change` can extend a running timer beyond its original duration.
+
 For a direct entity target, `perform_action` also accepts a top-level `entity_id`
 (a string or list), for example `{"domain":"light","action":"turn_on",
 "entity_id":"light.example_lamp"}`. Use either this shorthand or `target` in
@@ -106,6 +114,20 @@ older unqualified names when they identify exactly one tool and prefers exact
 matches. Missing or ambiguous names, invalid arguments, and unavailable native
 tools return MCP tool errors so the assistant can recover. Failed calls are not
 automatically retried, since a tool may have already performed an action.
+
+MCP Assist conversations call these tools in process with the conversation's
+Home Assistant user, language, and originating device. On Home Assistant
+2026.12+, the device lets native tools prefer the satellite's area and floor.
+`call_assist_tool` needs **Control Home Assistant** on the profile. If a timer
+call still passes `conversation_command` on 2026.12+, it returns an error
+pointing to the delayed-command tool instead of starting a plain timer. On a
+satellite that supports timers, `list_assist_tools` includes the native voice
+timer tools (start, cancel, pause, resume, change, and status). On Home Assistant
+2026.12+, these conversations can also see Home Assistant's delayed-command tool,
+for "turn off the lights in 5 minutes", which later runs the command as a new
+conversation on the same MCP Assist agent. Gateway profiles that run tools on
+their own host, such as OpenClaw and Hermes, and other external MCP clients get no
+device or agent identity, so they do not see satellite timers or delayed commands.
 
 ## Third-Party LLM API Bridge Tools
 

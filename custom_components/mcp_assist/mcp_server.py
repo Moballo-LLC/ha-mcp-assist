@@ -9,7 +9,6 @@ from datetime import timedelta
 import hashlib
 import hmac
 import ipaddress
-import inspect
 import json
 import logging
 import math
@@ -26,7 +25,6 @@ from aiohttp.web_ws import WebSocketResponse
 import voluptuous as vol
 import yarl
 
-from homeassistant.components import conversation
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
@@ -55,7 +53,7 @@ from .tools.builtin_catalog import (
     is_builtin_package_enabled_for_shared_settings,
 )
 from .openapi import to_openapi
-from .request_context import current_ha_context
+from .request_context import create_native_llm_context
 from .targeting import (
     apply_target_exclusions,
     split_data_target_selectors,
@@ -327,6 +325,29 @@ def _json_fingerprint(value: Any) -> str:
 def _mapping_count(value: Any) -> int:
     """Return the number of keys in a mapping for metadata-only logs."""
     return len(value) if isinstance(value, dict) else 0
+
+
+def _uses_hidden_timer_command(
+    llm_api: Any, tool_name: str, arguments: Dict[str, Any]
+) -> bool:
+    """Return whether a timer call passes a conversation_command Core no longer offers.
+
+    Home Assistant 2026.12 hides it in favor of its delayed-command tool, but the
+    timer intent still accepts it.
+    """
+    if (
+        tool_name.rsplit("__", 1)[-1] != "HassStartTimer"
+        or not isinstance(arguments, dict)
+        or "conversation_command" not in arguments
+    ):
+        return False
+    for tool in getattr(llm_api, "tools", None) or []:
+        if getattr(tool, "name", None) == tool_name:
+            schema = getattr(getattr(tool, "parameters", None), "schema", None)
+            return isinstance(schema, dict) and all(
+                str(key) != "conversation_command" for key in schema
+            )
+    return False
 
 
 class MCPServer(
@@ -2508,8 +2529,8 @@ class MCPServer(
             },
             {
                 "name": "list_assist_tools",
-                "description": "List the native Home Assistant Assist tools exposed by the built-in Assist LLM API. Use this to inspect the core Assist tool surface or when deciding whether a native Assist tool is a better fit than the custom MCP Assist tools.",
-                "llmDescription": "List native Home Assistant Assist tools.",
+                "description": "List the native Home Assistant Assist tools exposed by the built-in Assist LLM API. Use this to inspect the core Assist tool surface or when deciding whether a native Assist tool is a better fit than the custom MCP Assist tools. On a voice satellite this includes native voice timers, and conversations can schedule a delayed command, when Home Assistant supports them.",
+                "llmDescription": "List native Assist tools, including satellite timers and delayed commands when available.",
                 "inputSchema": {
                     "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "object",
@@ -4442,6 +4463,14 @@ class MCPServer(
                     "Use list_assist_tools to find its exact name.",
                     is_error=True,
                 )
+            if _uses_hidden_timer_command(llm_api, resolved_name, assist_arguments):
+                return self._build_text_tool_result(
+                    "HassStartTimer does not run commands on this Home Assistant "
+                    "version. To run a command later, use schedule_command if "
+                    "list_assist_tools shows it; otherwise tell the user delayed "
+                    "commands are unavailable.",
+                    is_error=True,
+                )
             tool_response, is_error = await self._call_llm_api_tool(
                 llm_api, resolved_name, assist_arguments
             )
@@ -5151,16 +5180,7 @@ class MCPServer(
 
     def _create_assist_llm_context(self) -> llm.LLMContext:
         """Create an LLM context for the native Home Assistant Assist API."""
-        kwargs: dict[str, Any] = {
-            "platform": DOMAIN,
-            "context": current_ha_context(),
-            "language": "*",
-            "assistant": conversation.DOMAIN,
-            "device_id": None,
-        }
-        if "user_prompt" in inspect.signature(llm.LLMContext).parameters:
-            kwargs["user_prompt"] = ""
-        return llm.LLMContext(**kwargs)
+        return create_native_llm_context(DOMAIN)
 
     async def _get_assist_api_instance(self) -> llm.APIInstance:
         """Get the built-in Home Assistant Assist API instance."""

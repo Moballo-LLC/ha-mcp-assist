@@ -14,6 +14,8 @@ from custom_components.mcp_assist.tools.packages.recorder.coverage import source
 
 ENTITY = "sensor.example_energy"
 START = datetime(2026, 1, 2, tzinfo=timezone.utc)
+# Complete enough for Recorder 2026.12+, which converts native change to display units.
+NATIVE_METADATA = {"statistic_id": ENTITY, "unit_of_measurement": "kWh", "unit_class": "energy"}
 
 
 @pytest.fixture
@@ -84,7 +86,7 @@ async def test_native_change_baselines_do_not_bridge_excluded_boundary(
     ]}
     statistics._augment_result_with_change(
         server.hass, Mock(), baseline_start, None, {"change", "sum"},
-        statistics.StatisticsShortTerm, {ENTITY: (1, {"statistic_id": ENTITY})}, native_result,
+        statistics.StatisticsShortTerm, {ENTITY: (1, NATIVE_METADATA)}, native_result,
     )
     first_current = next(row for row in native_result[ENTITY] if row["start"] == current_start)
     assert first_current["change"] == (2 if missing_boundary else 1)
@@ -224,7 +226,7 @@ async def test_native_interior_gaps_never_inflate_summary_or_calendar_average(
         native_result = {ENTITY: samples}
         statistics._augment_result_with_change(
             server.hass, Mock(), baseline_start, None, {"change", "sum"},
-            statistics.Statistics, {ENTITY: (1, {"statistic_id": ENTITY})}, native_result,
+            statistics.Statistics, {ENTITY: (1, NATIVE_METADATA)}, native_result,
         )
         assert next(row for row in samples if row["start"] == bridge_start)["change"] == bridged_delta
         query.side_effect = lambda *args: {ENTITY: [

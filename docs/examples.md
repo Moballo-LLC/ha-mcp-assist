@@ -345,6 +345,25 @@ Discover the floor and area IDs, then use `perform_action` with a floor target
 and `target.exclude.area_id` for the kitchen. The exclusion is resolved again
 on later calls, so newly added kitchen lights remain excluded.
 
+## Voice Timers and Delayed Commands
+
+On Home Assistant 2026.12+, with the Assist Bridge and **Control Home Assistant**
+enabled for the profile:
+
+```text
+Set a pasta timer for 9 minutes.
+Turn off the porch light in 10 minutes.
+```
+
+From a voice satellite that supports timers, the assistant uses
+`list_assist_tools` and `call_assist_tool` to start a native timer on that
+satellite. Delayed commands use Home Assistant's schedule-command tool and later
+run the command as a new conversation on the same agent. OpenClaw and Hermes
+profiles run tools on their gateway, so they do not get satellite timers or
+delayed commands. A profile with device control can also call `perform_action`
+with `get_timers` or `add_time` on a `timer_list` entity that is exposed to
+Assist.
+
 ## Troubleshoot with Home Assistant’s Native API
 
 On Home Assistant 2026.11+, enable the LLM API Bridge, allowlist the registered

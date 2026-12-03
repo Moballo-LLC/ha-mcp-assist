@@ -160,6 +160,7 @@ from .const import (
     MUSIC_ASSISTANT_TECHNICAL_INSTRUCTIONS,
     SERVER_TYPE_HERMES,
     SERVER_TYPE_OPENCLAW,
+    TOOL_FAMILY_ASSIST_BRIDGE,
     TOOL_FAMILY_EXTERNAL_CUSTOM,
     TOOL_FAMILY_LLM_API_BRIDGE,
     TOOL_FAMILY_PROFILE_SETTINGS,
@@ -401,6 +402,11 @@ _REQUEST_CHAT_LOG: ContextVar[tuple[Any, chat_log.ChatLog] | None] = ContextVar(
 )
 _REQUEST_USER_INPUT: ContextVar[ConversationInput | None] = ContextVar(
     "mcp_assist_request_user_input", default=None
+)
+# Bridges that run in-process so native tools see the request's Home Assistant
+# identity and, for Assist, the satellite device that started the conversation.
+_IN_PROCESS_BRIDGE_FAMILIES = frozenset(
+    {TOOL_FAMILY_ASSIST_BRIDGE, TOOL_FAMILY_LLM_API_BRIDGE}
 )
 _REQUEST_CONVERSATION_ID: ContextVar[str | None] = ContextVar(
     "mcp_assist_request_conversation_id", default=None
@@ -3583,6 +3589,22 @@ class MCPAssistConversationEntity(ConversationEntity):
         _LOGGER.info("Profile-visible MCP tools: %s", ", ".join(filtered_names))
         return filtered_tools
 
+    def _build_bridge_scope(
+        self, user_input: ConversationInput | None, context: Context, tool_name: str
+    ) -> HAContextScope:
+        """Carry the conversation's own device, agent, and language to native tools."""
+        device_id = getattr(user_input, "device_id", None)
+        language = getattr(user_input, "language", None)
+        # Delayed commands run later on this agent, so prefer its own entity ID.
+        agent_id = self.entity_id or getattr(user_input, "agent_id", None)
+        return HAContextScope(
+            context,
+            tool_name,
+            device_id=device_id if isinstance(device_id, str) and device_id else None,
+            agent_id=agent_id if isinstance(agent_id, str) and agent_id else None,
+            language=language if isinstance(language, str) and language else None,
+        )
+
     @observe("tool")
     async def _call_mcp_tool(
         self,
@@ -3654,12 +3676,13 @@ class MCPAssistConversationEntity(ConversationEntity):
             loader = self._get_shared_tools_loader()
             needs_context = getattr(loader, "requires_trusted_call_context", None)
             trusted = bool(callable(needs_context) and needs_context(tool_name) is True)
-            if trusted or get_optional_tool_family(tool_name) == TOOL_FAMILY_LLM_API_BRIDGE:
+            tool_family = get_optional_tool_family(tool_name)
+            if trusted or tool_family in _IN_PROCESS_BRIDGE_FAMILIES:
                 server = self.hass.data.get(DOMAIN, {}).get("shared_mcp_server")
                 if server is not None:
                     context = getattr(tool_user_input, "context", None)
                     bridge_scope = (
-                        HAContextScope(context, tool_name)
+                        self._build_bridge_scope(tool_user_input, context, tool_name)
                         if not trusted and isinstance(context, Context) else None
                     )
                     token = REQUEST_HA_CONTEXT.set(bridge_scope)
