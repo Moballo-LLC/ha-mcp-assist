@@ -4466,8 +4466,9 @@ class MCPServer(
             if _uses_hidden_timer_command(llm_api, resolved_name, assist_arguments):
                 return self._build_text_tool_result(
                     "HassStartTimer does not run commands on this Home Assistant "
-                    "version. Start the timer without conversation_command, and use "
-                    "the schedule_command tool to run a command later.",
+                    "version. To run a command later, use schedule_command if "
+                    "list_assist_tools shows it; otherwise tell the user delayed "
+                    "commands are unavailable.",
                     is_error=True,
                 )
             tool_response, is_error = await self._call_llm_api_tool(

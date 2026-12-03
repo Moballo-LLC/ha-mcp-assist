@@ -116,11 +116,11 @@ tools return MCP tool errors so the assistant can recover. Failed calls are not
 automatically retried, since a tool may have already performed an action.
 
 MCP Assist conversations call these tools in process with the conversation's
-Home Assistant user, language, and originating device. `call_assist_tool` needs
-**Control Home Assistant** on the profile. If a timer call still passes
-`conversation_command` on 2026.12+, it returns an error pointing to the
-delayed-command tool instead of starting a plain timer. On Home Assistant
-2026.12+, that lets native tools prefer the satellite's area and floor. On a
+Home Assistant user, language, and originating device. On Home Assistant
+2026.12+, the device lets native tools prefer the satellite's area and floor.
+`call_assist_tool` needs **Control Home Assistant** on the profile. If a timer
+call still passes `conversation_command` on 2026.12+, it returns an error
+pointing to the delayed-command tool instead of starting a plain timer. On a
 satellite that supports timers, `list_assist_tools` includes the native voice
 timer tools (start, cancel, pause, resume, change, and status). On Home Assistant
 2026.12+, these conversations can also see Home Assistant's delayed-command tool,
