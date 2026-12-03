@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date, datetime, time
-import inspect
 import json
 import logging
 from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -24,7 +22,7 @@ from ....const import (
     parse_llm_api_allowlist,
 )
 from ....openapi import to_openapi
-from ....request_context import current_ha_context
+from ....request_context import create_native_llm_context
 from ...tool_runtime import HomeAssistantToolRuntime
 from ....llm_tool_result import normalize_llm_tool_result
 
@@ -389,16 +387,7 @@ class LLMApiBridgeTool(HomeAssistantToolRuntime):
 
     def _create_assist_llm_context(self) -> llm.LLMContext:
         """Create an LLM context compatible with Home Assistant LLM APIs."""
-        kwargs: dict[str, Any] = {
-            "platform": DOMAIN,
-            "context": current_ha_context(),
-            "language": "*",
-            "assistant": conversation.DOMAIN,
-            "device_id": None,
-        }
-        if "user_prompt" in inspect.signature(llm.LLMContext).parameters:
-            kwargs["user_prompt"] = ""
-        return llm.LLMContext(**kwargs)
+        return create_native_llm_context(DOMAIN)
 
     def _format_llm_tool_input_schema(
         self,
