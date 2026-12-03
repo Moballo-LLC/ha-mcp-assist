@@ -350,6 +350,19 @@ class CustomToolsLoader:
         return bool(entry and entry.is_external and package is not None
                     and ("trusted_call_context", 1) in package.manifest.api)
 
+    def get_replaced_assist_tools(self) -> dict[str, str]:
+        """Map native Assist tool names that loaded packages replace to package names."""
+        if not self._tool_registry_ready:
+            self._refresh_tool_registry()
+        replaced: dict[str, str] = {}
+        for entry in self._tool_registry.values():
+            package = entry.loaded_tool_package
+            if package is None or (entry.is_external and not self.external_tools_enabled()):
+                continue
+            for name in package.manifest.replaces_assist_tools:
+                replaced.setdefault(name, package.manifest.name)
+        return replaced
+
     def is_builtin_custom_tool(self, tool_name: str) -> bool:
         """Check if a tool name comes from a built-in packaged tool."""
         registry_entry = self._tool_registry.get(tool_name)

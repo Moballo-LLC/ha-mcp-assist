@@ -350,6 +350,13 @@ def _uses_hidden_timer_command(
     return False
 
 
+def _assist_tool_replacement(replaced: Dict[str, str], tool_name: str) -> str | None:
+    """Return the package replacing a native Assist tool, by exact or bare name."""
+    if not replaced:
+        return None
+    return replaced.get(tool_name) or replaced.get(tool_name.rsplit("__", 1)[-1])
+
+
 class MCPServer(
     CalendarToolsMixin,
     RecorderToolsMixin,
@@ -4414,16 +4421,23 @@ class MCPServer(
         del args
 
         llm_api = await self._get_assist_api_instance()
-        tools_payload = [
-            {
-                "name": tool.name,
-                "description": tool.description or "",
-                "input_schema": self._format_llm_tool_input_schema(
-                    tool, llm_api.custom_serializer
-                ),
-            }
-            for tool in llm_api.tools
-        ]
+        replaced = self._get_replaced_assist_tools()
+        replaced_tools: dict[str, str] = {}
+        tools_payload = []
+        for tool in llm_api.tools:
+            replaced_by = _assist_tool_replacement(replaced, tool.name)
+            if replaced_by is not None:
+                replaced_tools[tool.name] = replaced_by
+                continue
+            tools_payload.append(
+                {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "input_schema": self._format_llm_tool_input_schema(
+                        tool, llm_api.custom_serializer
+                    ),
+                }
+            )
         payload = {
             "api_id": llm_api.api.id,
             "api_name": llm_api.api.name,
@@ -4431,6 +4445,8 @@ class MCPServer(
             "has_live_context_tool": self._assist_api_has_live_context_tool(llm_api),
             "tools": tools_payload,
         }
+        if replaced_tools:
+            payload["replaced_tools"] = replaced_tools
         header = (
             f"Found {len(tools_payload)} native Home Assistant Assist tools "
             f"from the {llm_api.api.name} API."
@@ -4463,12 +4479,26 @@ class MCPServer(
                     "Use list_assist_tools to find its exact name.",
                     is_error=True,
                 )
+            replaced = self._get_replaced_assist_tools()
+            replaced_by = _assist_tool_replacement(replaced, resolved_name)
+            if replaced_by is not None:
+                return self._build_text_tool_result(
+                    f"Native Assist tool {resolved_name} is replaced by the "
+                    f"{replaced_by} tool package here. Use its tools instead. "
+                    "Nothing was called.",
+                    is_error=True,
+                )
             if _uses_hidden_timer_command(llm_api, resolved_name, assist_arguments):
+                scheduler = _assist_tool_replacement(replaced, "schedule_command")
+                later = (
+                    f"use the {scheduler} tool package"
+                    if scheduler is not None
+                    else "use schedule_command if list_assist_tools shows it; "
+                    "otherwise tell the user delayed commands are unavailable"
+                )
                 return self._build_text_tool_result(
                     "HassStartTimer does not run commands on this Home Assistant "
-                    "version. To run a command later, use schedule_command if "
-                    "list_assist_tools shows it; otherwise tell the user delayed "
-                    "commands are unavailable.",
+                    f"version. To run a command later, {later}.",
                     is_error=True,
                 )
             tool_response, is_error = await self._call_llm_api_tool(
@@ -4507,6 +4537,14 @@ class MCPServer(
         llm_api = await self._get_assist_api_instance()
         description = f"Default prompt for Home Assistant {llm_api.api.name} API"
         text = f"{description}\n\n{llm_api.api_prompt}"
+        replaced = self._get_replaced_assist_tools()
+        for tool in llm_api.tools:
+            replaced_by = _assist_tool_replacement(replaced, tool.name)
+            if replaced_by is not None and tool.name in text:
+                text += (
+                    f"\n\nHere, {tool.name} is replaced by the {replaced_by} "
+                    "tool package. Use its tools instead."
+                )
         return {"content": [{"type": "text", "text": text}]}
 
     async def tool_get_assist_context_snapshot(
@@ -5191,6 +5229,18 @@ class MCPServer(
     def _assist_api_has_live_context_tool(self, llm_api: llm.APIInstance) -> bool:
         """Return whether the Assist API exposes GetLiveContext."""
         return self._resolve_assist_tool_name(llm_api, "GetLiveContext") is not None
+
+    def _get_replaced_assist_tools(self) -> dict[str, str]:
+        """Return native Assist tools that loaded tool packages replace."""
+        get_replaced = getattr(self.tools, "get_replaced_assist_tools", None)
+        if not callable(get_replaced):
+            return {}
+        try:
+            replaced = get_replaced()
+        except Exception as err:
+            _LOGGER.debug("Could not read replaced Assist tools: %s", type(err).__name__)
+            return {}
+        return replaced if isinstance(replaced, dict) else {}
 
     def _resolve_assist_tool_name(
         self, llm_api: llm.APIInstance, tool_name: str

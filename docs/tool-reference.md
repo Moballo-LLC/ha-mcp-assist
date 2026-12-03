@@ -129,6 +129,13 @@ conversation on the same MCP Assist agent. Gateway profiles that run tools on
 their own host, such as OpenClaw and Hermes, and other external MCP clients get no
 device or agent identity, so they do not see satellite timers or delayed commands.
 
+A loaded custom tool package can replace native Assist tools with its
+`replaces_assist_tools` manifest field. Replaced tools are left out of
+`list_assist_tools`, which reports them under `replaced_tools`, and
+`call_assist_tool` refuses them without calling Home Assistant. A timer call with
+`conversation_command` then points to the replacing package instead. See
+[custom tools](custom-tools.md#manifest-fields).
+
 ## Third-Party LLM API Bridge Tools
 
 The LLM API Bridge exposes allowlisted third-party Home Assistant LLM APIs
