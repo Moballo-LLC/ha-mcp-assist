@@ -151,10 +151,14 @@ Current schema:
     `schedule_command` also matches `intent__schedule_command`
   - While the package is loaded, profiles that can use custom tools get the
     replacement: the Assist Bridge hides those tools from
-    `list_assist_tools`, refuses them in `call_assist_tool`, and notes the
-    replacement in `get_assist_prompt`. Use it when your package does the same
+    `list_assist_tools`, refuses them in `call_assist_tool` and
+    `get_assist_context_snapshot`, and notes the replacement in
+    `get_assist_prompt`. Replacing `schedule_command` also refuses timers
+    that pass `conversation_command`. Use it when your package does the same
     job differently, such as a durable scheduler in place of Home Assistant's
     in-memory delayed commands
+  - It steers models; it is not an access control. If the package fails to
+    load, the native tools come back
   - Older MCP Assist versions ignore this field
 
 ## Python API

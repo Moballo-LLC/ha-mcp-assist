@@ -133,8 +133,9 @@ A loaded custom tool package can replace native Assist tools with its
 `replaces_assist_tools` manifest field. For profiles that can use custom tools,
 replaced tools are left out of
 `list_assist_tools`, which reports them under `replaced_tools`, and
-`call_assist_tool` refuses them without calling Home Assistant. A timer call with
-`conversation_command` then points to the replacing package instead. See
+`call_assist_tool` refuses them without calling Home Assistant. When
+`schedule_command` is replaced, a timer call with `conversation_command` is
+refused too and points to the replacing package. See
 [custom tools](custom-tools.md#manifest-fields).
 
 ## Third-Party LLM API Bridge Tools

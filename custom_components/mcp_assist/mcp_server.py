@@ -329,6 +329,15 @@ def _mapping_count(value: Any) -> int:
     return len(value) if isinstance(value, dict) else 0
 
 
+def _passes_timer_command(tool_name: str, arguments: Dict[str, Any]) -> bool:
+    """Return whether a timer call asks Assist to run a command when it ends."""
+    return (
+        tool_name.rsplit("__", 1)[-1] == "HassStartTimer"
+        and isinstance(arguments, dict)
+        and bool(arguments.get("conversation_command"))
+    )
+
+
 def _uses_hidden_timer_command(
     llm_api: Any, tool_name: str, arguments: Dict[str, Any]
 ) -> bool:
@@ -2785,7 +2794,7 @@ class MCPServer(
         elif tool_name == "get_assist_prompt":
             return await self.tool_get_assist_prompt(arguments, context=context)
         elif tool_name == "get_assist_context_snapshot":
-            return await self.tool_get_assist_context_snapshot(arguments)
+            return await self.tool_get_assist_context_snapshot(arguments, context=context)
         elif tool_name == "perform_action":
             return await self.tool_perform_action(arguments)
         elif tool_name == "set_conversation_state":
@@ -4451,11 +4460,13 @@ class MCPServer(
                     ),
                 }
             )
+        live_context = self._resolve_assist_tool_name(llm_api, "GetLiveContext")
         payload = {
             "api_id": llm_api.api.id,
             "api_name": llm_api.api.name,
             "tool_count": len(tools_payload),
-            "has_live_context_tool": self._assist_api_has_live_context_tool(llm_api),
+            "has_live_context_tool": live_context is not None
+            and live_context not in replaced_tools,
             "tools": tools_payload,
         }
         if replaced_tools:
@@ -4503,8 +4514,15 @@ class MCPServer(
                     "Nothing was called.",
                     is_error=True,
                 )
+            scheduler = _bare_assist_tool_replacement(replaced, "schedule_command")
+            if scheduler is not None and _passes_timer_command(resolved_name, assist_arguments):
+                return self._build_text_tool_result(
+                    "Commands that run later are handled by the "
+                    f"{scheduler} tool package here. Use its tools instead. "
+                    "Nothing was called.",
+                    is_error=True,
+                )
             if _uses_hidden_timer_command(llm_api, resolved_name, assist_arguments):
-                scheduler = _bare_assist_tool_replacement(replaced, "schedule_command")
                 later = (
                     f"use the {scheduler} tool package"
                     if scheduler is not None
@@ -4557,7 +4575,10 @@ class MCPServer(
         replaced = self._get_replaced_assist_tools(context)
         for tool in llm_api.tools:
             replaced_by = _assist_tool_replacement(replaced, tool.name)
-            if replaced_by is not None and tool.name in text:
+            mentioned = tool.name in text or re.search(
+                rf"\b{re.escape(tool.name.rsplit('__', 1)[-1])}\b", text
+            )
+            if replaced_by is not None and mentioned:
                 text += (
                     f"\n\nHere, {tool.name} is replaced by the {replaced_by} "
                     "tool package. Use its tools instead."
@@ -4565,7 +4586,7 @@ class MCPServer(
         return {"content": [{"type": "text", "text": text}]}
 
     async def tool_get_assist_context_snapshot(
-        self, args: Dict[str, Any]
+        self, args: Dict[str, Any], *, context: Dict[str, Any] | None = None
     ) -> Dict[str, Any]:
         """Get the native Home Assistant Assist live context snapshot."""
         del args
@@ -4590,6 +4611,15 @@ class MCPServer(
                     }
                 ]
             }
+        replaced_by = _assist_tool_replacement(
+            self._get_replaced_assist_tools(context), tool_name
+        )
+        if replaced_by is not None:
+            return self._build_text_tool_result(
+                f"Native Assist tool {tool_name} is replaced by the {replaced_by} "
+                "tool package here. Use its tools instead.",
+                is_error=True,
+            )
 
         try:
             tool_response, is_error = await self._call_llm_api_tool(

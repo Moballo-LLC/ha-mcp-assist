@@ -27,7 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _TOOL_ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
-_ASSIST_TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
+_ASSIST_TOOL_NAME_PATTERN = re.compile(r"[A-Za-z0-9_]+")
 # Config entry IDs are ULIDs; anything else must never reach a filesystem path.
 _PROFILE_ENTRY_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MAX_PROMPT_CHARS_PER_TOOL = 220
@@ -307,7 +307,7 @@ class ExternalCustomToolLoader:
 
         raw_replaced = raw_manifest.get("replaces_assist_tools", [])
         if not isinstance(raw_replaced, list) or any(
-            not isinstance(item, str) or not _ASSIST_TOOL_NAME_PATTERN.match(item)
+            not isinstance(item, str) or not _ASSIST_TOOL_NAME_PATTERN.fullmatch(item)
             for item in raw_replaced
         ):
             raise ValueError(

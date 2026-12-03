@@ -49,7 +49,9 @@ def test_manifest_without_replacements_replaces_nothing(hass, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "value", ["schedule_command", ["bad name"], [3], {"a": 1}, None, "", False]
+    "value",
+    ["schedule_command", ["bad name"], ["schedule_command\n"], [""], [3], {"a": 1}, None, "",
+     False],
 )
 def test_manifest_rejects_invalid_replacements(hass, tmp_path, value):
     loader = ExternalCustomToolLoader(hass)
@@ -58,33 +60,43 @@ def test_manifest_rejects_invalid_replacements(hass, tmp_path, value):
         loader._load_manifest_from_disk(tool_dir)
 
 
-def _registry_entry(name, replaces, *, external=True):
-    manifest = SimpleNamespace(name=name, replaces_assist_tools=replaces)
-    return SimpleNamespace(
-        is_external=external, loaded_tool_package=SimpleNamespace(manifest=manifest)
-    )
+def _package(name, replaces):
+    manifest = SimpleNamespace(name=name, tool_id=name.lower(), replaces_assist_tools=replaces)
+    return SimpleNamespace(manifest=manifest, instance=SimpleNamespace(), tool_definitions=[])
 
 
-def _loader_state(*, external_enabled=True):
-    return SimpleNamespace(
-        _tool_registry_ready=True,
-        _tool_registry={
-            "scheduler_create": _registry_entry("Scheduler", ("schedule_command",)),
-            "scheduler_list": _registry_entry("Scheduler", ("schedule_command",)),
-            "plain_tool": SimpleNamespace(is_external=False, loaded_tool_package=None),
-        },
-        external_tools_enabled=lambda: external_enabled,
-    )
+def _loader(hass, *, external_enabled=True):
+    loader = CustomToolsLoader(hass)
+    loader.external_tools_enabled = lambda: external_enabled
+    loader.builtin_packages = [_package("Builtin", ("HassCancelTimer",))]
+    loader.external_tools = [_package("Scheduler", ("schedule_command",))]
+    loader._capture_assist_tool_replacements()
+    return loader
 
 
-def test_loader_reports_replacements_from_loaded_packages():
-    replaced = CustomToolsLoader.get_replaced_assist_tools(_loader_state())
-    assert replaced == {"schedule_command": "Scheduler"}
+def test_loader_reports_replacements_from_loaded_packages(hass):
+    assert _loader(hass).get_replaced_assist_tools() == {
+        "HassCancelTimer": "Builtin",
+        "schedule_command": "Scheduler",
+    }
 
 
-def test_disabled_external_packages_replace_nothing():
-    state = _loader_state(external_enabled=False)
-    assert CustomToolsLoader.get_replaced_assist_tools(state) == {}
+def test_disabled_external_packages_replace_nothing(hass):
+    loader = _loader(hass, external_enabled=False)
+    assert loader.get_replaced_assist_tools() == {"HassCancelTimer": "Builtin"}
+
+
+async def test_replacements_survive_the_reload_window(hass):
+    loader = _loader(hass)
+    async def shutdown():
+        return None
+    loader.external_tools[0].instance.async_shutdown = shutdown
+    await loader._shutdown_external_tools()
+    loader._refresh_tool_registry()
+    assert loader.get_replaced_assist_tools()["schedule_command"] == "Scheduler"
+
+    loader._capture_assist_tool_replacements()
+    assert "schedule_command" not in loader.get_replaced_assist_tools()
 
 
 def _native_tool(name, *schema_keys):
@@ -120,7 +132,6 @@ def _server(hass, profile_entry_factory, replaced, prompt="", tools=None):
     server._get_assist_api_instance = get_api
     server._call_llm_api_tool = call
     server._format_llm_tool_input_schema = lambda tool, serializer: {"type": "object"}
-    server._assist_api_has_live_context_tool = lambda api: False
     return server, called
 
 
@@ -275,3 +286,48 @@ async def test_dispatch_passes_profile_context_to_bridge(hass, profile_entry_fac
     })
     assert result["isError"] is False, result
     assert len(called) == 1
+
+
+async def test_timer_command_goes_to_the_replacement_when_core_still_offers_it(
+    hass, profile_entry_factory
+):
+    tools = [_native_tool("intent__HassStartTimer", "minutes", "conversation_command")]
+    server, called = _server(
+        hass, profile_entry_factory, {"schedule_command": "Scheduler"}, tools=tools
+    )
+    result = await server.tool_call_assist_tool({
+        "tool_name": "HassStartTimer",
+        "arguments": {"minutes": 5, "conversation_command": "turn off the light"},
+    })
+    assert result["isError"] is True
+    assert "Scheduler tool package" in result["content"][0]["text"]
+    assert called == []
+
+    result = await server.tool_call_assist_tool(
+        {"tool_name": "HassStartTimer", "arguments": {"minutes": 5}}
+    )
+    assert result["isError"] is False
+    assert len(called) == 1
+
+
+async def test_assist_prompt_notes_bare_tool_names(hass, profile_entry_factory):
+    prompt = "Use schedule_command to run a command later."
+    server, _ = _server(
+        hass, profile_entry_factory, {"schedule_command": "Scheduler"}, prompt=prompt
+    )
+    text = (await server.tool_get_assist_prompt({}))["content"][0]["text"]
+    assert "intent__schedule_command is replaced by the Scheduler tool package" in text
+
+
+async def test_replaced_live_context_is_not_called(hass, profile_entry_factory):
+    tools = [_native_tool("GetLiveContext")]
+    server, called = _server(
+        hass, profile_entry_factory, {"GetLiveContext": "Context"}, tools=tools
+    )
+    result = await server.tool_get_assist_context_snapshot({})
+    assert result["isError"] is True
+    assert "Context tool package" in result["content"][0]["text"]
+    assert called == []
+
+    payload = _payload(await server.tool_list_assist_tools({}))
+    assert payload["has_live_context_tool"] is False
