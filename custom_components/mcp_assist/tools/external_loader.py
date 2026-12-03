@@ -27,6 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _TOOL_ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+_ASSIST_TOOL_NAME_PATTERN = re.compile(r"[A-Za-z0-9_]+")
 # Config entry IDs are ULIDs; anything else must never reach a filesystem path.
 _PROFILE_ENTRY_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MAX_PROMPT_CHARS_PER_TOOL = 220
@@ -304,6 +305,15 @@ class ExternalCustomToolLoader:
         )):
             raise ValueError("manifest api contains an unsupported API or version")
 
+        raw_replaced = raw_manifest.get("replaces_assist_tools", [])
+        if not isinstance(raw_replaced, list) or any(
+            not isinstance(item, str) or not _ASSIST_TOOL_NAME_PATTERN.fullmatch(item)
+            for item in raw_replaced
+        ):
+            raise ValueError(
+                "manifest replaces_assist_tools must be a list of native Assist tool names"
+            )
+
         prompt_append_file = raw_manifest.get("prompt_append_file")
         if prompt_append_file is not None:
             prompt_append_file = str(prompt_append_file).strip() or None
@@ -318,6 +328,7 @@ class ExternalCustomToolLoader:
             capabilities=capabilities,
             api=tuple(sorted(api.items())),
             prompt_append_file=prompt_append_file,
+            replaces_assist_tools=tuple(dict.fromkeys(raw_replaced)),
         )
 
     def _import_tool_class(

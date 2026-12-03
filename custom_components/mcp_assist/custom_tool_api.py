@@ -79,6 +79,7 @@ class MCPAssistCustomToolManifest:
     capabilities: tuple[str, ...] = field(default_factory=tuple)
     prompt_append_file: str | None = None
     api: tuple[tuple[str, int], ...] = field(default_factory=tuple, kw_only=True)
+    replaces_assist_tools: tuple[str, ...] = field(default_factory=tuple, kw_only=True)
 
 
 class MCPAssistExternalTool:

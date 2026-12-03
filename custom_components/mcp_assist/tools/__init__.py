@@ -78,6 +78,8 @@ class CustomToolsLoader:
         self._tool_definitions_cache: list[dict[str, Any]] = []
         self._tool_registry_ready = False
         self._cache_signature: tuple[Any, ...] = ((), "", "")
+        # Captured only after a complete load so a reload never briefly drops it.
+        self._assist_tool_replacements: tuple[tuple[str, str, bool], ...] = ()
 
     async def initialize(self):
         """Initialize built-in bundles and optional external tool packages."""
@@ -85,6 +87,7 @@ class CustomToolsLoader:
         await self._initialize_builtin_tools()
         await self._initialize_external_tools()
         self._refresh_tool_registry()
+        self._capture_assist_tool_replacements()
 
     async def _load_builtin_toggle_specs(self) -> None:
         """Load built-in package toggle metadata from the package manifests."""
@@ -350,6 +353,26 @@ class CustomToolsLoader:
         return bool(entry and entry.is_external and package is not None
                     and ("trusted_call_context", 1) in package.manifest.api)
 
+    def _capture_assist_tool_replacements(self) -> None:
+        """Record which native Assist tools the loaded packages replace."""
+        self._assist_tool_replacements = tuple(
+            (name, package.manifest.name, is_external)
+            for packages, is_external in (
+                (self.builtin_packages, False), (self.external_tools, True)
+            )
+            for package in packages
+            for name in package.manifest.replaces_assist_tools
+        )
+
+    def get_replaced_assist_tools(self) -> dict[str, str]:
+        """Map native Assist tool names that loaded packages replace to package names."""
+        external_enabled = self.external_tools_enabled()
+        replaced: dict[str, str] = {}
+        for name, package_name, is_external in self._assist_tool_replacements:
+            if external_enabled or not is_external:
+                replaced.setdefault(name, package_name)
+        return replaced
+
     def is_builtin_custom_tool(self, tool_name: str) -> bool:
         """Check if a tool name comes from a built-in packaged tool."""
         registry_entry = self._tool_registry.get(tool_name)
@@ -430,6 +453,7 @@ class CustomToolsLoader:
         await self._initialize_builtin_tools()
         await self._initialize_external_tools()
         self._refresh_tool_registry()
+        self._capture_assist_tool_replacements()
         return self.get_package_diagnostics()
 
     async def validate_external_tool_packages(self) -> dict[str, Any]:

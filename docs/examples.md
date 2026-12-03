@@ -358,7 +358,8 @@ Turn off the porch light in 10 minutes.
 From a voice satellite that supports timers, the assistant uses
 `list_assist_tools` and `call_assist_tool` to start a native timer on that
 satellite. Delayed commands use Home Assistant's schedule-command tool and later
-run the command as a new conversation on the same agent. OpenClaw and Hermes
+run the command as a new conversation on the same agent, unless a custom tool
+package replaces `schedule_command` with its own scheduler. OpenClaw and Hermes
 profiles run tools on their gateway, so they do not get satellite timers or
 delayed commands. A profile with device control can also call `perform_action`
 with `get_timers` or `add_time` on a `timer_list` entity that is exposed to

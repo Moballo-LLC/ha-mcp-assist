@@ -106,6 +106,8 @@ from .const import (
     DEFAULT_ENABLE_EXTERNAL_CUSTOM_TOOLS,
     LIGHT_CONTEXT_TOOL_NAMES,
     SERVER_TYPE_OLLAMA,
+    TOOL_FAMILY_EXTERNAL_CUSTOM,
+    TOOL_FAMILY_PROFILE_SETTINGS,
     TOOL_FAMILY_SHARED_SETTINGS,
     get_optional_tool_family,
     parse_llm_api_allowlist,
@@ -327,6 +329,15 @@ def _mapping_count(value: Any) -> int:
     return len(value) if isinstance(value, dict) else 0
 
 
+def _passes_timer_command(tool_name: str, arguments: Dict[str, Any]) -> bool:
+    """Return whether a timer call asks Assist to run a command when it ends."""
+    return (
+        tool_name.rsplit("__", 1)[-1] == "HassStartTimer"
+        and isinstance(arguments, dict)
+        and bool(arguments.get("conversation_command"))
+    )
+
+
 def _uses_hidden_timer_command(
     llm_api: Any, tool_name: str, arguments: Dict[str, Any]
 ) -> bool:
@@ -348,6 +359,22 @@ def _uses_hidden_timer_command(
                 str(key) != "conversation_command" for key in schema
             )
     return False
+
+
+def _assist_tool_replacement(replaced: Dict[str, str], tool_name: str) -> str | None:
+    """Return the package replacing a native Assist tool, by exact or bare name."""
+    if not replaced:
+        return None
+    return replaced.get(tool_name) or replaced.get(tool_name.rsplit("__", 1)[-1])
+
+
+def _bare_assist_tool_replacement(replaced: Dict[str, str], bare_name: str) -> str | None:
+    """Return the package replacing any native tool whose bare name matches."""
+    return next(
+        (package for name, package in replaced.items()
+         if name.rsplit("__", 1)[-1] == bare_name),
+        None,
+    )
 
 
 class MCPServer(
@@ -2761,13 +2788,13 @@ class MCPServer(
         elif tool_name == "get_index":
             return await self.tool_get_index()
         elif tool_name == "list_assist_tools":
-            return await self.tool_list_assist_tools(arguments)
+            return await self.tool_list_assist_tools(arguments, context=context)
         elif tool_name == "call_assist_tool":
-            return await self.tool_call_assist_tool(arguments)
+            return await self.tool_call_assist_tool(arguments, context=context)
         elif tool_name == "get_assist_prompt":
-            return await self.tool_get_assist_prompt(arguments)
+            return await self.tool_get_assist_prompt(arguments, context=context)
         elif tool_name == "get_assist_context_snapshot":
-            return await self.tool_get_assist_context_snapshot(arguments)
+            return await self.tool_get_assist_context_snapshot(arguments, context=context)
         elif tool_name == "perform_action":
             return await self.tool_perform_action(arguments)
         elif tool_name == "set_conversation_state":
@@ -4409,28 +4436,41 @@ class MCPServer(
         # Format as JSON for structured consumption
         return {"content": [{"type": "text", "text": json.dumps(index, indent=2)}]}
 
-    async def tool_list_assist_tools(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    async def tool_list_assist_tools(
+        self, args: Dict[str, Any], *, context: Dict[str, Any] | None = None
+    ) -> Dict[str, Any]:
         """List the native Home Assistant Assist tool surface."""
         del args
 
         llm_api = await self._get_assist_api_instance()
-        tools_payload = [
-            {
-                "name": tool.name,
-                "description": tool.description or "",
-                "input_schema": self._format_llm_tool_input_schema(
-                    tool, llm_api.custom_serializer
-                ),
-            }
-            for tool in llm_api.tools
-        ]
+        replaced = self._get_replaced_assist_tools(context)
+        replaced_tools: dict[str, str] = {}
+        tools_payload = []
+        for tool in llm_api.tools:
+            replaced_by = _assist_tool_replacement(replaced, tool.name)
+            if replaced_by is not None:
+                replaced_tools[tool.name] = replaced_by
+                continue
+            tools_payload.append(
+                {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "input_schema": self._format_llm_tool_input_schema(
+                        tool, llm_api.custom_serializer
+                    ),
+                }
+            )
+        live_context = self._resolve_assist_tool_name(llm_api, "GetLiveContext")
         payload = {
             "api_id": llm_api.api.id,
             "api_name": llm_api.api.name,
             "tool_count": len(tools_payload),
-            "has_live_context_tool": self._assist_api_has_live_context_tool(llm_api),
+            "has_live_context_tool": live_context is not None
+            and live_context not in replaced_tools,
             "tools": tools_payload,
         }
+        if replaced_tools:
+            payload["replaced_tools"] = replaced_tools
         header = (
             f"Found {len(tools_payload)} native Home Assistant Assist tools "
             f"from the {llm_api.api.name} API."
@@ -4444,7 +4484,9 @@ class MCPServer(
             ]
         }
 
-    async def tool_call_assist_tool(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    async def tool_call_assist_tool(
+        self, args: Dict[str, Any], *, context: Dict[str, Any] | None = None
+    ) -> Dict[str, Any]:
         """Call a native Home Assistant Assist tool directly."""
         tool_name = str(args.get("tool_name") or "").strip()
         if not tool_name:
@@ -4463,12 +4505,33 @@ class MCPServer(
                     "Use list_assist_tools to find its exact name.",
                     is_error=True,
                 )
+            replaced = self._get_replaced_assist_tools(context)
+            replaced_by = _assist_tool_replacement(replaced, resolved_name)
+            if replaced_by is not None:
+                return self._build_text_tool_result(
+                    f"Native Assist tool {resolved_name} is replaced by the "
+                    f"{replaced_by} tool package here. Use its tools instead. "
+                    "Nothing was called.",
+                    is_error=True,
+                )
+            scheduler = _bare_assist_tool_replacement(replaced, "schedule_command")
+            if scheduler is not None and _passes_timer_command(resolved_name, assist_arguments):
+                return self._build_text_tool_result(
+                    "Commands that run later are handled by the "
+                    f"{scheduler} tool package here. Use its tools instead. "
+                    "Nothing was called.",
+                    is_error=True,
+                )
             if _uses_hidden_timer_command(llm_api, resolved_name, assist_arguments):
+                later = (
+                    f"use the {scheduler} tool package"
+                    if scheduler is not None
+                    else "use schedule_command if list_assist_tools shows it; "
+                    "otherwise tell the user delayed commands are unavailable"
+                )
                 return self._build_text_tool_result(
                     "HassStartTimer does not run commands on this Home Assistant "
-                    "version. To run a command later, use schedule_command if "
-                    "list_assist_tools shows it; otherwise tell the user delayed "
-                    "commands are unavailable.",
+                    f"version. To run a command later, {later}.",
                     is_error=True,
                 )
             tool_response, is_error = await self._call_llm_api_tool(
@@ -4500,17 +4563,30 @@ class MCPServer(
             "\n".join(text_parts), is_error=is_error
         )
 
-    async def tool_get_assist_prompt(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    async def tool_get_assist_prompt(
+        self, args: Dict[str, Any], *, context: Dict[str, Any] | None = None
+    ) -> Dict[str, Any]:
         """Get the native Home Assistant Assist prompt text."""
         del args
 
         llm_api = await self._get_assist_api_instance()
         description = f"Default prompt for Home Assistant {llm_api.api.name} API"
         text = f"{description}\n\n{llm_api.api_prompt}"
+        replaced = self._get_replaced_assist_tools(context)
+        for tool in llm_api.tools:
+            replaced_by = _assist_tool_replacement(replaced, tool.name)
+            mentioned = tool.name in text or re.search(
+                rf"\b{re.escape(tool.name.rsplit('__', 1)[-1])}\b", text
+            )
+            if replaced_by is not None and mentioned:
+                text += (
+                    f"\n\nHere, {tool.name} is replaced by the {replaced_by} "
+                    "tool package. Use its tools instead."
+                )
         return {"content": [{"type": "text", "text": text}]}
 
     async def tool_get_assist_context_snapshot(
-        self, args: Dict[str, Any]
+        self, args: Dict[str, Any], *, context: Dict[str, Any] | None = None
     ) -> Dict[str, Any]:
         """Get the native Home Assistant Assist live context snapshot."""
         del args
@@ -4535,6 +4611,15 @@ class MCPServer(
                     }
                 ]
             }
+        replaced_by = _assist_tool_replacement(
+            self._get_replaced_assist_tools(context), tool_name
+        )
+        if replaced_by is not None:
+            return self._build_text_tool_result(
+                f"Native Assist tool {tool_name} is replaced by the {replaced_by} "
+                "tool package here. Use its tools instead.",
+                is_error=True,
+            )
 
         try:
             tool_response, is_error = await self._call_llm_api_tool(
@@ -5191,6 +5276,33 @@ class MCPServer(
     def _assist_api_has_live_context_tool(self, llm_api: llm.APIInstance) -> bool:
         """Return whether the Assist API exposes GetLiveContext."""
         return self._resolve_assist_tool_name(llm_api, "GetLiveContext") is not None
+
+    def _get_replaced_assist_tools(
+        self, context: Dict[str, Any] | None = None
+    ) -> dict[str, str]:
+        """Return native Assist tools replaced by packages this caller can use."""
+        if not self._profile_allows_external_tools(context):
+            return {}
+        get_replaced = getattr(self.tools, "get_replaced_assist_tools", None)
+        if not callable(get_replaced):
+            return {}
+        try:
+            replaced = get_replaced()
+        except Exception as err:
+            _LOGGER.debug("Could not read replaced Assist tools: %s", type(err).__name__)
+            return {}
+        return replaced if isinstance(replaced, dict) else {}
+
+    def _profile_allows_external_tools(self, context: Dict[str, Any] | None) -> bool:
+        """Return whether the calling profile can see external custom tools."""
+        if not isinstance(context, dict) or not str(
+            context.get("profile_entry_id") or ""
+        ).strip():
+            return True
+        entry = self._resolve_profile_entry(context)
+        key, default = TOOL_FAMILY_PROFILE_SETTINGS[TOOL_FAMILY_EXTERNAL_CUSTOM]
+        value = entry.options.get(key, entry.data.get(key))
+        return bool(default if value is None else value)
 
     def _resolve_assist_tool_name(
         self, llm_api: llm.APIInstance, tool_name: str

@@ -144,6 +144,22 @@ Current schema:
   - Optional
   - Relative file path inside the package
   - Used to append compact technical guidance for the model
+- `replaces_assist_tools`
+  - Optional
+  - List of native Assist tool names, such as `["schedule_command"]`
+  - A name matches the exact tool name or the part after the last `__`, so
+    `schedule_command` also matches `intent__schedule_command`
+  - While the package is loaded, profiles that can use custom tools get the
+    replacement: the Assist Bridge hides those tools from
+    `list_assist_tools`, refuses them in `call_assist_tool` and
+    `get_assist_context_snapshot`, and notes the replacement in
+    `get_assist_prompt`. Replacing `schedule_command` also refuses timers
+    that pass `conversation_command`. Use it when your package does the same
+    job differently, such as a durable scheduler in place of Home Assistant's
+    in-memory delayed commands
+  - It steers models; it is not an access control. If the package fails to
+    load, the native tools come back
+  - Older MCP Assist versions ignore this field
 
 ## Python API
 
