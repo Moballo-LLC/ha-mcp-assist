@@ -130,7 +130,8 @@ their own host, such as OpenClaw and Hermes, and other external MCP clients get 
 device or agent identity, so they do not see satellite timers or delayed commands.
 
 A loaded custom tool package can replace native Assist tools with its
-`replaces_assist_tools` manifest field. Replaced tools are left out of
+`replaces_assist_tools` manifest field. For profiles that can use custom tools,
+replaced tools are left out of
 `list_assist_tools`, which reports them under `replaced_tools`, and
 `call_assist_tool` refuses them without calling Home Assistant. A timer call with
 `conversation_command` then points to the replacing package instead. See

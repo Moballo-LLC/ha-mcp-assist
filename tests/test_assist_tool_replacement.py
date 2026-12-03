@@ -7,7 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from custom_components.mcp_assist.const import CUSTOM_TOOL_MANIFEST_FILENAME
+from custom_components.mcp_assist.const import (
+    CONF_PROFILE_ENABLE_EXTERNAL_CUSTOM_TOOLS,
+    CUSTOM_TOOL_MANIFEST_FILENAME,
+)
 from custom_components.mcp_assist.mcp_server import MCPServer
 from custom_components.mcp_assist.tools import CustomToolsLoader
 from custom_components.mcp_assist.tools.external_loader import ExternalCustomToolLoader
@@ -45,7 +48,9 @@ def test_manifest_without_replacements_replaces_nothing(hass, tmp_path):
     assert manifest.replaces_assist_tools == ()
 
 
-@pytest.mark.parametrize("value", ["schedule_command", ["bad name"], [3], {"a": 1}])
+@pytest.mark.parametrize(
+    "value", ["schedule_command", ["bad name"], [3], {"a": 1}, None, "", False]
+)
 def test_manifest_rejects_invalid_replacements(hass, tmp_path, value):
     loader = ExternalCustomToolLoader(hass)
     tool_dir = _write_manifest(tmp_path, replaces_assist_tools=value)
@@ -90,7 +95,7 @@ def _native_tool(name, *schema_keys):
     )
 
 
-def _server(hass, profile_entry_factory, replaced, prompt=""):
+def _server(hass, profile_entry_factory, replaced, prompt="", tools=None):
     server = MCPServer(hass, 8099, profile_entry_factory())
     server.tools = SimpleNamespace(get_replaced_assist_tools=lambda: dict(replaced))
     called = []
@@ -98,7 +103,7 @@ def _server(hass, profile_entry_factory, replaced, prompt=""):
         api=SimpleNamespace(id="assist", name="Assist"),
         api_prompt=prompt,
         custom_serializer=None,
-        tools=[
+        tools=tools if tools is not None else [
             _native_tool("intent__HassTurnOn", "name"),
             _native_tool("intent__HassStartTimer", "minutes"),
             _native_tool("intent__schedule_command", "command", "minutes"),
@@ -172,8 +177,17 @@ async def test_call_assist_tool_still_calls_other_tools(hass, profile_entry_fact
     assert len(called) == 1
 
 
-async def test_hidden_timer_command_points_to_the_replacement(hass, profile_entry_factory):
-    server, called = _server(hass, profile_entry_factory, {"schedule_command": "Scheduler"})
+@pytest.mark.parametrize("replaced_name", ["schedule_command", "intent__schedule_command"])
+@pytest.mark.parametrize("offers_scheduler", [True, False])
+async def test_hidden_timer_command_points_to_the_replacement(
+    hass, profile_entry_factory, replaced_name, offers_scheduler
+):
+    tools = [_native_tool("intent__HassStartTimer", "minutes")]
+    if offers_scheduler:
+        tools.append(_native_tool("intent__schedule_command", "command", "minutes"))
+    server, called = _server(
+        hass, profile_entry_factory, {replaced_name: "Scheduler"}, tools=tools
+    )
     result = await server.tool_call_assist_tool({
         "tool_name": "HassStartTimer",
         "arguments": {"minutes": 5, "conversation_command": "turn off the light"},
@@ -212,4 +226,52 @@ async def test_broken_replacement_lookup_never_blocks_native_tools(
         {"tool_name": "schedule_command", "arguments": {"command": "x", "minutes": 1}}
     )
     assert result["isError"] is False
+    assert len(called) == 1
+
+
+def _context(entry):
+    return {"profile_entry_id": entry.entry_id}
+
+
+async def test_profile_without_custom_tools_keeps_native_tools(hass, profile_entry_factory):
+    server, called = _server(hass, profile_entry_factory, {"schedule_command": "Scheduler"})
+    no_tools = profile_entry_factory(
+        unique_id="mcp_assist_no_custom_tools",
+        options={CONF_PROFILE_ENABLE_EXTERNAL_CUSTOM_TOOLS: False},
+    )
+    context = _context(no_tools)
+
+    payload = _payload(await server.tool_list_assist_tools({}, context=context))
+    assert len(payload["tools"]) == 3
+    assert "replaced_tools" not in payload
+
+    result = await server.tool_call_assist_tool(
+        {"tool_name": "schedule_command", "arguments": {"command": "x", "minutes": 1}},
+        context=context,
+    )
+    assert result["isError"] is False
+    assert len(called) == 1
+
+    with_tools = profile_entry_factory(unique_id="mcp_assist_with_custom_tools")
+    result = await server.tool_call_assist_tool(
+        {"tool_name": "schedule_command", "arguments": {"command": "x", "minutes": 1}},
+        context=_context(with_tools),
+    )
+    assert result["isError"] is True
+    assert len(called) == 1
+
+
+async def test_dispatch_passes_profile_context_to_bridge(hass, profile_entry_factory):
+    server, called = _server(hass, profile_entry_factory, {"schedule_command": "Scheduler"})
+    no_tools = profile_entry_factory(
+        unique_id="mcp_assist_no_custom_tools",
+        options={CONF_PROFILE_ENABLE_EXTERNAL_CUSTOM_TOOLS: False},
+    )
+    server._is_tool_enabled = lambda name: True
+    result = await server._handle_tool_call({
+        "name": "call_assist_tool",
+        "arguments": {"tool_name": "schedule_command", "arguments": {"command": "x"}},
+        "context": _context(no_tools),
+    })
+    assert result["isError"] is False, result
     assert len(called) == 1

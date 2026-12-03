@@ -149,7 +149,8 @@ Current schema:
   - List of native Assist tool names, such as `["schedule_command"]`
   - A name matches the exact tool name or the part after the last `__`, so
     `schedule_command` also matches `intent__schedule_command`
-  - While the package is loaded, the Assist Bridge hides those tools from
+  - While the package is loaded, profiles that can use custom tools get the
+    replacement: the Assist Bridge hides those tools from
     `list_assist_tools`, refuses them in `call_assist_tool`, and notes the
     replacement in `get_assist_prompt`. Use it when your package does the same
     job differently, such as a durable scheduler in place of Home Assistant's

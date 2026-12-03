@@ -305,7 +305,7 @@ class ExternalCustomToolLoader:
         )):
             raise ValueError("manifest api contains an unsupported API or version")
 
-        raw_replaced = raw_manifest.get("replaces_assist_tools") or []
+        raw_replaced = raw_manifest.get("replaces_assist_tools", [])
         if not isinstance(raw_replaced, list) or any(
             not isinstance(item, str) or not _ASSIST_TOOL_NAME_PATTERN.match(item)
             for item in raw_replaced
