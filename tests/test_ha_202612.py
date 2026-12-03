@@ -25,6 +25,12 @@ from custom_components.mcp_assist.request_context import (
 )
 
 HAS_AGENT_ID = "agent_id" in inspect.signature(llm.LLMContext).parameters
+try:
+    from homeassistant.components.intent.llm import ScheduleCommandTool  # noqa: F401
+except ImportError:
+    HAS_SCHEDULE_COMMAND = False
+else:
+    HAS_SCHEDULE_COMMAND = True
 
 
 @pytest.mark.parametrize(
@@ -154,10 +160,26 @@ async def test_native_timer_and_delayed_command_tools_follow_the_satellite(
             device_id=device.id, agent_id="conversation.example", language="en",
         )
         assert "HassStartTimer" in satellite
-        assert "schedule_command" in satellite
+        assert ("schedule_command" in satellite) is HAS_SCHEDULE_COMMAND
 
         text_chat = await native_tool_names(agent_id="conversation.example", language="en")
         assert "HassStartTimer" not in text_chat
-        assert "schedule_command" in text_chat
+        assert ("schedule_command" in text_chat) is HAS_SCHEDULE_COMMAND
     finally:
         unregister()
+
+
+def _timer_tool(*keys):
+    return SimpleNamespace(
+        name="HassStartTimer", parameters=SimpleNamespace(schema=dict.fromkeys(keys))
+    )
+
+
+def test_hidden_timer_conversation_command_is_dropped():
+    from custom_components.mcp_assist.mcp_server import _without_hidden_timer_command
+
+    args = {"minutes": 5, "conversation_command": "turn off the light"}
+    hidden = SimpleNamespace(tools=[_timer_tool("minutes")])
+    assert _without_hidden_timer_command(hidden, "HassStartTimer", args) == {"minutes": 5}
+    advertised = SimpleNamespace(tools=[_timer_tool("minutes", "conversation_command")])
+    assert _without_hidden_timer_command(advertised, "HassStartTimer", args) == args

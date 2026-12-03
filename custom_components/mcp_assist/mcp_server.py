@@ -327,6 +327,32 @@ def _mapping_count(value: Any) -> int:
     return len(value) if isinstance(value, dict) else 0
 
 
+def _without_hidden_timer_command(
+    llm_api: Any, tool_name: str, arguments: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Drop a timer conversation_command that Core no longer advertises.
+
+    Home Assistant 2026.12 hides it in favor of its delayed-command tool, but the
+    timer intent still accepts it, so honor the advertised schema.
+    """
+    if not isinstance(arguments, dict) or "conversation_command" not in arguments:
+        return arguments
+    for tool in getattr(llm_api, "tools", None) or []:
+        if getattr(tool, "name", None) != tool_name:
+            continue
+        schema = getattr(getattr(tool, "parameters", None), "schema", None)
+        if isinstance(schema, dict) and all(
+            str(key) != "conversation_command" for key in schema
+        ):
+            return {
+                key: value
+                for key, value in arguments.items()
+                if key != "conversation_command"
+            }
+        break
+    return arguments
+
+
 class MCPServer(
     CalendarToolsMixin,
     RecorderToolsMixin,
@@ -2507,7 +2533,7 @@ class MCPServer(
             {
                 "name": "list_assist_tools",
                 "description": "List the native Home Assistant Assist tools exposed by the built-in Assist LLM API. Use this to inspect the core Assist tool surface or when deciding whether a native Assist tool is a better fit than the custom MCP Assist tools. On a voice satellite this includes native voice timers, and conversations can schedule a delayed command, when Home Assistant supports them.",
-                "llmDescription": "List native Home Assistant Assist tools.",
+                "llmDescription": "List native Assist tools, including satellite timers and delayed commands when available.",
                 "inputSchema": {
                     "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "object",
@@ -5206,7 +5232,7 @@ class MCPServer(
         """Call a Home Assistant LLM API tool safely."""
         tool_input = self._create_llm_tool_input(
             tool_name,
-            arguments,
+            _without_hidden_timer_command(llm_api, tool_name, arguments),
             external=True,
         )
         _LOGGER.debug(

@@ -119,11 +119,12 @@ MCP Assist conversations call these tools in process with the conversation's
 Home Assistant user, language, and originating device. On Home Assistant
 2026.12+, that lets native tools prefer the satellite's area and floor. On a
 satellite that supports timers, `list_assist_tools` includes the native voice
-timer tools (start, cancel, pause, resume, change, and status). Any MCP Assist
-conversation can also see Home Assistant's delayed-command tool, for "turn off the
-lights in 5 minutes", which later runs the command as a new conversation on the
-same MCP Assist agent. External MCP clients get no device or agent identity, so
-they do not see satellite timers or delayed commands.
+timer tools (start, cancel, pause, resume, change, and status). On Home Assistant
+2026.12+, these conversations can also see Home Assistant's delayed-command tool,
+for "turn off the lights in 5 minutes", which later runs the command as a new
+conversation on the same MCP Assist agent. Gateway profiles that run tools on
+their own host, such as OpenClaw and Hermes, and other external MCP clients get no
+device or agent identity, so they do not see satellite timers or delayed commands.
 
 ## Third-Party LLM API Bridge Tools
 
