@@ -327,30 +327,27 @@ def _mapping_count(value: Any) -> int:
     return len(value) if isinstance(value, dict) else 0
 
 
-def _without_hidden_timer_command(
+def _uses_hidden_timer_command(
     llm_api: Any, tool_name: str, arguments: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Drop a timer conversation_command that Core no longer advertises.
+) -> bool:
+    """Return whether a timer call passes a conversation_command Core no longer offers.
 
     Home Assistant 2026.12 hides it in favor of its delayed-command tool, but the
-    timer intent still accepts it, so honor the advertised schema.
+    timer intent still accepts it.
     """
-    if not isinstance(arguments, dict) or "conversation_command" not in arguments:
-        return arguments
+    if (
+        tool_name.rsplit("__", 1)[-1] != "HassStartTimer"
+        or not isinstance(arguments, dict)
+        or "conversation_command" not in arguments
+    ):
+        return False
     for tool in getattr(llm_api, "tools", None) or []:
-        if getattr(tool, "name", None) != tool_name:
-            continue
-        schema = getattr(getattr(tool, "parameters", None), "schema", None)
-        if isinstance(schema, dict) and all(
-            str(key) != "conversation_command" for key in schema
-        ):
-            return {
-                key: value
-                for key, value in arguments.items()
-                if key != "conversation_command"
-            }
-        break
-    return arguments
+        if getattr(tool, "name", None) == tool_name:
+            schema = getattr(getattr(tool, "parameters", None), "schema", None)
+            return isinstance(schema, dict) and all(
+                str(key) != "conversation_command" for key in schema
+            )
+    return False
 
 
 class MCPServer(
@@ -4466,6 +4463,13 @@ class MCPServer(
                     "Use list_assist_tools to find its exact name.",
                     is_error=True,
                 )
+            if _uses_hidden_timer_command(llm_api, resolved_name, assist_arguments):
+                return self._build_text_tool_result(
+                    "HassStartTimer does not run commands on this Home Assistant "
+                    "version. Start the timer without conversation_command, and use "
+                    "the schedule_command tool to run a command later.",
+                    is_error=True,
+                )
             tool_response, is_error = await self._call_llm_api_tool(
                 llm_api, resolved_name, assist_arguments
             )
@@ -5232,7 +5236,7 @@ class MCPServer(
         """Call a Home Assistant LLM API tool safely."""
         tool_input = self._create_llm_tool_input(
             tool_name,
-            _without_hidden_timer_command(llm_api, tool_name, arguments),
+            arguments,
             external=True,
         )
         _LOGGER.debug(

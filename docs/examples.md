@@ -347,7 +347,8 @@ on later calls, so newly added kitchen lights remain excluded.
 
 ## Voice Timers and Delayed Commands
 
-On Home Assistant 2026.12+, with the Assist Bridge enabled for the profile:
+On Home Assistant 2026.12+, with the Assist Bridge and **Control Home Assistant**
+enabled for the profile:
 
 ```text
 Set a pasta timer for 9 minutes.

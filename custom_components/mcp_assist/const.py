@@ -536,6 +536,7 @@ Memory tools are enabled.
 ASSIST_BRIDGE_TECHNICAL_INSTRUCTIONS = """
 Assist bridge tools are enabled.
 - Use list_assist_tools / call_assist_tool only as fallback or debugging.
+- Also use them for voice timers and delayed commands; if no delayed-command tool is listed, say so instead of acting now.
 - Prefer MCP Assist discovery and control tools first.
 """
 

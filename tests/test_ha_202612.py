@@ -169,17 +169,41 @@ async def test_native_timer_and_delayed_command_tools_follow_the_satellite(
         unregister()
 
 
-def _timer_tool(*keys):
-    return SimpleNamespace(
-        name="HassStartTimer", parameters=SimpleNamespace(schema=dict.fromkeys(keys))
-    )
+def _timer_tool(*keys, name="assist__HassStartTimer"):
+    return SimpleNamespace(name=name, parameters=SimpleNamespace(schema=dict.fromkeys(keys)))
 
 
-def test_hidden_timer_conversation_command_is_dropped():
-    from custom_components.mcp_assist.mcp_server import _without_hidden_timer_command
+def test_hidden_timer_conversation_command_is_detected_only_for_timers():
+    from custom_components.mcp_assist.mcp_server import _uses_hidden_timer_command
 
     args = {"minutes": 5, "conversation_command": "turn off the light"}
+    timer = "assist__HassStartTimer"
     hidden = SimpleNamespace(tools=[_timer_tool("minutes")])
-    assert _without_hidden_timer_command(hidden, "HassStartTimer", args) == {"minutes": 5}
+    assert _uses_hidden_timer_command(hidden, timer, args) is True
+    assert _uses_hidden_timer_command(hidden, timer, {"minutes": 5}) is False
     advertised = SimpleNamespace(tools=[_timer_tool("minutes", "conversation_command")])
-    assert _without_hidden_timer_command(advertised, "HassStartTimer", args) == args
+    assert _uses_hidden_timer_command(advertised, timer, args) is False
+    script = SimpleNamespace(tools=[_timer_tool("minutes", name="script__lights")])
+    assert _uses_hidden_timer_command(script, "script__lights", args) is False
+
+
+async def test_call_assist_tool_rejects_a_hidden_timer_command(hass, profile_entry_factory):
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    called = []
+
+    async def get_api():
+        return SimpleNamespace(tools=[_timer_tool("minutes")])
+
+    async def call(*args):
+        called.append(args)
+        return {}, False
+
+    server._get_assist_api_instance = get_api
+    server._call_llm_api_tool = call
+    result = await server.tool_call_assist_tool({
+        "tool_name": "HassStartTimer",
+        "arguments": {"minutes": 5, "conversation_command": "turn off the light"},
+    })
+    assert result["isError"] is True
+    assert "schedule_command" in result["content"][0]["text"]
+    assert called == []
