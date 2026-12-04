@@ -116,6 +116,7 @@ from .runtime_observation import ProviderResponseError, observe
 from .discovery import EntityDiscovery
 from .secret_redaction import redact_exception, redact_secrets
 from .script_fields import (
+    get_script_entity,
     get_script_fields,
     required_script_field_names,
     summarize_script_fields,
@@ -5095,20 +5096,48 @@ class MCPServer(
         if exposure_error is not None:
             return exposure_error
 
-        if not isinstance(variables, dict):
+        if variables is None:
             variables = {}
+        elif isinstance(variables, str):
+            try:
+                variables = json.loads(variables) if variables.strip() else {}
+            except ValueError:
+                pass
+        if not isinstance(variables, dict):
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "❌ Error: run_script variables must be an object mapping "
+                            "field names to values. The script was not run."
+                        ),
+                    }
+                ],
+                "isError": True,
+            }
+
+        script_entity = get_script_entity(self.hass, full_script_id)
         script_fields = get_script_fields(self.hass, full_script_id)
         missing_fields = [
             name
             for name in required_script_field_names(script_fields)
-            if variables.get(name) in (None, "")
+            if variables.get(name) is None
         ]
         if missing_fields:
             return self._script_fields_error(
                 full_script_id,
-                f"Missing required script field(s): {', '.join(missing_fields)}.",
+                f"Missing required script field(s): {', '.join(missing_fields)}. "
+                "The script was not run.",
                 script_fields,
             )
+
+        # HA registers each script service under its config key (the entity's
+        # unique_id), which differs from the entity_id suffix after a rename.
+        service_name = script_name
+        unique_id = getattr(script_entity, "unique_id", None)
+        if isinstance(unique_id, str) and self.hass.services.has_service("script", unique_id):
+            service_name = unique_id
 
         _LOGGER.info(
             "📜 Running script: %s (variable_count=%d, variable_bytes=%d)",
@@ -5131,7 +5160,7 @@ class MCPServer(
             response = await asyncio.wait_for(
                 self.hass.services.async_call(
                     domain="script",
-                    service=script_name,  # Call script directly
+                    service=service_name,  # Call script directly
                     service_data=variables,  # Variables go directly here
                     blocking=True,
                     return_response=True,
@@ -5176,19 +5205,28 @@ class MCPServer(
             error_msg = f"Script execution failed: {redact_exception(err)}"
             _LOGGER.error("❌ Script execution failed (%s)", type(err).__name__)
             if script_fields:
-                return self._script_fields_error(full_script_id, error_msg, script_fields)
+                return self._script_fields_error(
+                    full_script_id,
+                    f"{error_msg}. Earlier script steps may already have run; check "
+                    "before retrying.",
+                    script_fields,
+                    dispatched=True,
+                )
             return {"content": [{"type": "text", "text": f"❌ Error: {error_msg}"}]}
 
     @staticmethod
     def _script_fields_error(
-        script_id: str, message: str, script_fields: Any
+        script_id: str, message: str, script_fields: Any, dispatched: bool = False
     ) -> Dict[str, Any]:
         """Return a run_script error that tells the model the script's fields."""
         fields = summarize_script_fields(script_fields)
+        guidance = (
+            "check its field values" if dispatched else "pass them as keys in run_script "
+            "variables and retry"
+        )
         text = (
-            f"❌ Error: {message}\n\n{script_id} accepts these fields; pass them as "
-            "keys in run_script variables and retry:\n"
-            f"{json.dumps(fields, indent=2)}"
+            f"❌ Error: {message}\n\n{script_id} accepts these fields; {guidance}:\n"
+            f"{json.dumps(fields, indent=2, allow_nan=False)}"
         )
         return {
             "content": [{"type": "text", "text": text}],

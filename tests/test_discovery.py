@@ -353,7 +353,10 @@ FORECAST_SCRIPT_FIELDS = {
         "required": True,
         "selector": {
             "select": {
-                "options": ["hourly", {"value": "daily", "label": "Daily"}],
+                "options": [
+                    {"value": "hourly", "label": "Hourly"},
+                    {"value": "daily", "label": "Daily"},
+                ],
                 "multiple": False,
             }
         },
@@ -362,7 +365,7 @@ FORECAST_SCRIPT_FIELDS = {
     "days": {
         "required": False,
         "default": 3,
-        "selector": {"number": {"min": 1, "max": 10, "step": 1, "mode": "box"}},
+        "selector": {"number": {"min": 0, "max": 10, "step": 1, "mode": "box"}},
     },
 }
 
@@ -407,7 +410,7 @@ async def test_get_entity_details_describes_script_field_schema(hass) -> None:
             "example": "hourly",
         },
         "days": {
-            "selector": {"type": "number", "min": 1, "max": 10, "step": 1},
+            "selector": {"type": "number", "min": 0, "max": 10, "step": 1},
             "default": 3,
         },
     }

@@ -5151,7 +5151,10 @@ async def test_run_script_failure_includes_field_schema(
 
     async_call_mock.assert_awaited_once()
     assert result["isError"] is True
-    assert "Script execution failed" in result["content"][0]["text"]
+    text = result["content"][0]["text"]
+    assert "Script execution failed" in text
+    assert "Earlier script steps may already have run" in text
+    assert "and retry" not in text
     assert set(result["script_fields"]) == {"start_date", "forecast_type", "units"}
 
 
@@ -5175,6 +5178,76 @@ async def test_run_script_with_required_fields_runs(
 
     assert async_call_mock.await_args.kwargs["service_data"] == variables
     assert result["response"] == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_run_script_parses_json_string_variables_and_allows_empty_text(
+    hass, profile_entry_factory, monkeypatch
+) -> None:
+    """A JSON-encoded variables string is used; an empty string is a real value."""
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    async_call_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(type(hass.services), "async_call", async_call_mock)
+    monkeypatch.setattr(
+        mcp_server_module, "async_should_expose", lambda *args, **kwargs: True
+    )
+    _install_forecast_script(hass)
+
+    await server.tool_run_script(
+        {
+            "script_id": "detailed_weather_forecast",
+            "variables": '{"start_date": "", "forecast_type": "daily"}',
+        }
+    )
+
+    assert async_call_mock.await_args.kwargs["service_data"] == {
+        "start_date": "",
+        "forecast_type": "daily",
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_script_rejects_non_object_variables(
+    hass, profile_entry_factory, monkeypatch
+) -> None:
+    """Malformed variables must not silently run the script with no inputs."""
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    async_call_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(type(hass.services), "async_call", async_call_mock)
+    monkeypatch.setattr(
+        mcp_server_module, "async_should_expose", lambda *args, **kwargs: True
+    )
+
+    result = await server.tool_run_script(
+        {"script_id": "script.any", "variables": "start_date=tomorrow"}
+    )
+
+    async_call_mock.assert_not_awaited()
+    assert result["isError"] is True
+    assert "must be an object" in result["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_run_script_calls_service_registered_under_unique_id(
+    hass, profile_entry_factory, monkeypatch
+) -> None:
+    """A renamed script entity dispatches to its config key's service."""
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    async_call_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(type(hass.services), "async_call", async_call_mock)
+    monkeypatch.setattr(
+        mcp_server_module, "async_should_expose", lambda *args, **kwargs: True
+    )
+    hass.services.async_register("script", "original_key", lambda call: None)
+    hass.data["script"] = SimpleNamespace(
+        get_entity=lambda entity_id: SimpleNamespace(fields={}, unique_id="original_key")
+        if entity_id == "script.renamed_forecast"
+        else None
+    )
+
+    await server.tool_run_script({"script_id": "script.renamed_forecast"})
+
+    assert async_call_mock.await_args.kwargs["service"] == "original_key"
 
 
 def test_general_discovery_line_names_script_fields(

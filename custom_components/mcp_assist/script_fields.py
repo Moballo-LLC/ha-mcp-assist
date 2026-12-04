@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date, datetime, time
+import math
 from typing import Any, Dict, List, Optional
 
 from homeassistant.core import HomeAssistant
@@ -24,16 +25,22 @@ _SELECTOR_CONFIG_KEYS = (
     "domain",
     "device_class",
     "integration",
+    "custom_value",
 )
 
 
-def get_script_fields(hass: HomeAssistant, entity_id: str) -> Optional[Mapping[str, Any]]:
-    """Return the raw ``fields`` mapping for a loaded script entity."""
+def get_script_entity(hass: HomeAssistant, entity_id: str) -> Any:
+    """Return the loaded script entity for ``entity_id``, if any."""
     component = hass.data.get("script")
     get_entity = getattr(component, "get_entity", None)
     if get_entity is None:
         return None
-    script_entity = get_entity(entity_id)
+    return get_entity(entity_id)
+
+
+def get_script_fields(hass: HomeAssistant, entity_id: str) -> Optional[Mapping[str, Any]]:
+    """Return the raw ``fields`` mapping for a loaded script entity."""
+    script_entity = get_script_entity(hass, entity_id)
     fields = getattr(script_entity, "fields", None) if script_entity else None
     if not isinstance(fields, Mapping) or not fields:
         return None
@@ -57,6 +64,8 @@ def required_script_field_names(fields: Optional[Mapping[str, Any]]) -> List[str
 
 
 def _json_safe(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if isinstance(value, (datetime, date, time)):
@@ -83,7 +92,14 @@ def _summarize_selector(selector: Any) -> Dict[str, Any]:
         options = []
         for option in config.get("options") or []:
             if isinstance(option, Mapping):
-                option = option.get("value")
+                value = option.get("value")
+                label = option.get("label")
+                if value is None:
+                    continue
+                if label not in (None, "") and str(label).casefold() != str(value).casefold():
+                    options.append({"value": _json_safe(value), "label": str(label)})
+                    continue
+                option = value
             if option is not None:
                 options.append(_json_safe(option))
         if options:
@@ -93,13 +109,26 @@ def _summarize_selector(selector: Any) -> Dict[str, Any]:
 
     for key in _SELECTOR_CONFIG_KEYS:
         value = config.get(key)
-        if value not in (None, False, "", [], {}):
-            summary[key] = _json_safe(value)
+        if value is None or value is False or (isinstance(value, (str, list, Mapping)) and not value):
+            continue
+        summary[key] = _json_safe(value)
 
     entity_filter = config.get("filter")
-    if selector_type in ("entity", "device", "target") and entity_filter:
+    if selector_type in ("entity", "device") and entity_filter:
         summary["filter"] = _json_safe(entity_filter)
+    if selector_type == "target":
+        for key in ("entity", "device"):
+            if config.get(key):
+                summary[f"{key}_filter"] = _json_safe(config[key])
     return summary
+
+
+def _is_secret_field(data: Mapping[str, Any]) -> bool:
+    selector = data.get("selector")
+    if not isinstance(selector, Mapping):
+        return False
+    text_config = selector.get("text")
+    return isinstance(text_config, Mapping) and text_config.get("type") == "password"
 
 
 def summarize_script_fields(
@@ -118,6 +147,10 @@ def summarize_script_fields(
             selector = _summarize_selector(data.get("selector"))
             if selector:
                 field_summary["selector"] = selector
+            if _is_secret_field(data):
+                field_summary["secret"] = True
+                summary[str(name)] = field_summary
+                continue
             if "default" in data:
                 field_summary["default"] = _json_safe(data["default"])
             if data.get("example") not in (None, ""):

@@ -29,10 +29,13 @@ Scripts that declare `fields:` are described in stages so discovery stays
 small. `discover_entities` lists each script's field names and marks required
 ones with `*`. `get_entity_details` returns each field's name, description,
 `required` flag, selector type (with options for `select` and limits for
-`number`), default, and example. `run_script` takes the field values as keys in
+`number`), default, and example. Defaults and examples are withheld for
+password text fields. `run_script` takes the field values as keys in
 `variables`. If a required field is missing, `run_script` does not start the
-script and returns the field schema so the model can retry. Other script
-failures also include the schema when the script declares fields.
+script and returns the field schema so the model can retry. If the script
+starts and then raises an error, the error also includes the schema and notes
+that earlier steps may already have run. Timeouts return only the timeout
+message.
 
 `perform_action` requests structured response data automatically when Home
 Assistant marks a service as response-capable, and includes that data in the
