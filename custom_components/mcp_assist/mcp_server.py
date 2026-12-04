@@ -115,6 +115,11 @@ from .const import (
 from .runtime_observation import ProviderResponseError, observe
 from .discovery import EntityDiscovery
 from .secret_redaction import redact_exception, redact_secrets
+from .script_fields import (
+    get_script_fields,
+    required_script_field_names,
+    summarize_script_fields,
+)
 from .domain_registry import (
     normalize_play_media_data,
     validate_domain_action,
@@ -2664,7 +2669,7 @@ class MCPServer(
             },
             {
                 "name": "run_script",
-                "description": "Execute a Home Assistant script and return its response variables. Use this for scripts that return data (e.g., camera analysis, calculations). Returns the script's response variables.",
+                "description": "Execute a Home Assistant script and return its response variables. Use this for scripts that return data (e.g., camera analysis, calculations). Pass script fields as keys in variables. Returns the script's response variables.",
                 "inputSchema": {
                     "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "object",
@@ -4115,8 +4120,11 @@ class MCPServer(
                             if entity.get("aliases")
                             else ""
                         )
+                        script_fields = self._script_fields_hint(entity)
+                        script_fields = f" [{script_fields}]" if script_fields else ""
                         text_parts.append(
-                            f"    • {entity['entity_id']}: {entity['state']}{location_text}{labels}{aliases}"
+                            f"    • {entity['entity_id']}: {entity['state']}"
+                            f"{location_text}{labels}{aliases}{script_fields}"
                         )
 
             return {
@@ -4239,6 +4247,22 @@ class MCPServer(
         is_no_area = 1 if normalized.startswith("no area") else 0
         return (is_no_area, normalized)
 
+    @staticmethod
+    def _script_fields_hint(entity: Dict[str, Any]) -> str:
+        """Name a script's fields so the model knows run_script needs variables."""
+        field_names = entity.get("script_fields") or []
+        if not field_names:
+            return ""
+        required = set(entity.get("required_script_fields") or [])
+        names = ", ".join(
+            f"{name}*" if name in required else name for name in field_names
+        )
+        note = "* required; " if required else ""
+        return (
+            f"Script fields: {names} ({note}pass in run_script variables; "
+            "get_entity_details has types and options)"
+        )
+
     def _format_general_discovery_entity(self, entity: Dict[str, Any]) -> str:
         """Format a single discovery result line."""
         detail_parts = [f"State: {entity['state']}"]
@@ -4258,6 +4282,9 @@ class MCPServer(
             detail_parts.append(f"Aliases: {', '.join(entity['aliases'])}")
         if entity.get("labels"):
             detail_parts.append(f"Labels: {', '.join(entity['labels'])}")
+        script_fields = self._script_fields_hint(entity)
+        if script_fields:
+            detail_parts.append(script_fields)
         if entity.get("forecast_service_supported"):
             forecast_types = entity.get("forecast_types") or []
             if forecast_types:
@@ -5068,6 +5095,21 @@ class MCPServer(
         if exposure_error is not None:
             return exposure_error
 
+        if not isinstance(variables, dict):
+            variables = {}
+        script_fields = get_script_fields(self.hass, full_script_id)
+        missing_fields = [
+            name
+            for name in required_script_field_names(script_fields)
+            if variables.get(name) in (None, "")
+        ]
+        if missing_fields:
+            return self._script_fields_error(
+                full_script_id,
+                f"Missing required script field(s): {', '.join(missing_fields)}.",
+                script_fields,
+            )
+
         _LOGGER.info(
             "📜 Running script: %s (variable_count=%d, variable_bytes=%d)",
             _sanitize_log_value(full_script_id),
@@ -5133,7 +5175,26 @@ class MCPServer(
         except Exception as err:
             error_msg = f"Script execution failed: {redact_exception(err)}"
             _LOGGER.error("❌ Script execution failed (%s)", type(err).__name__)
+            if script_fields:
+                return self._script_fields_error(full_script_id, error_msg, script_fields)
             return {"content": [{"type": "text", "text": f"❌ Error: {error_msg}"}]}
+
+    @staticmethod
+    def _script_fields_error(
+        script_id: str, message: str, script_fields: Any
+    ) -> Dict[str, Any]:
+        """Return a run_script error that tells the model the script's fields."""
+        fields = summarize_script_fields(script_fields)
+        text = (
+            f"❌ Error: {message}\n\n{script_id} accepts these fields; pass them as "
+            "keys in run_script variables and retry:\n"
+            f"{json.dumps(fields, indent=2)}"
+        )
+        return {
+            "content": [{"type": "text", "text": text}],
+            "isError": True,
+            "script_fields": fields,
+        }
 
     async def tool_run_automation(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Trigger a Home Assistant automation with optional variables."""

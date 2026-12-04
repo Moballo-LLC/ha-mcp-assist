@@ -34,6 +34,12 @@ except ImportError:  # pragma: no cover - older Home Assistant versions
 
 from .const import MAX_ENTITIES_PER_DISCOVERY
 from .registry_compat import device_effective_area_id, entity_display_name, iter_registry_items
+from .script_fields import (
+    get_script_fields,
+    required_script_field_names,
+    script_field_names,
+    summarize_script_fields,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1666,6 +1672,14 @@ class SmartDiscovery:
             entity_info["aliases"] = entity_aliases
 
         # Add useful attributes
+        if state_obj.domain == "script":
+            fields = get_script_fields(self.hass, state_obj.entity_id)
+            if fields:
+                entity_info["script_fields"] = script_field_names(fields)
+                required = required_script_field_names(fields)
+                if required:
+                    entity_info["required_script_fields"] = required
+
         if state_obj.attributes:
             useful_attrs = {}
             for attr in ["brightness", "temperature", "humidity", "unit_of_measurement",
@@ -1840,22 +1854,12 @@ class SmartDiscovery:
                     entity_details["forecast_types"] = forecast_types
 
             if state_obj.domain == "script":
-                script_component = self.hass.data.get("script")
-                if script_component:
-                    script_entity = script_component.get_entity(entity_id)
-                    if script_entity and getattr(script_entity, "fields", None):
-                        fields = {}
-                        for field_name, field_data in script_entity.fields.items():
-                            description = (
-                                field_data.get("description", "")
-                                if isinstance(field_data, dict)
-                                else ""
-                            )
-                            fields[field_name] = (
-                                {"description": description} if description else {}
-                            )
-                        if fields:
-                            entity_details["fields"] = fields
+                fields = summarize_script_fields(get_script_fields(self.hass, entity_id))
+                if fields:
+                    entity_details["fields"] = fields
+                    entity_details["call_with"] = (
+                        "run_script with these field names as keys in variables"
+                    )
 
             if entity_entry:
                 entity_details.update({

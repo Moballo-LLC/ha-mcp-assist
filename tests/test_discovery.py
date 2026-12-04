@@ -336,6 +336,105 @@ async def test_get_entity_details_includes_script_fields(hass) -> None:
         "message": {"description": "Announcement text"},
         "urgent": {},
     }
+    assert "run_script" in details["script.good_morning"]["call_with"]
+
+
+FORECAST_SCRIPT_FIELDS = {
+    "start_date": {
+        "name": "Start Date",
+        "description": "The start date/time for the forecast query",
+        "required": True,
+        "advanced": False,
+        "selector": {"datetime": {}},
+    },
+    "forecast_type": {
+        "name": "Forecast Type",
+        "description": "The granularity of the forecast",
+        "required": True,
+        "selector": {
+            "select": {
+                "options": ["hourly", {"value": "daily", "label": "Daily"}],
+                "multiple": False,
+            }
+        },
+        "example": "hourly",
+    },
+    "days": {
+        "required": False,
+        "default": 3,
+        "selector": {"number": {"min": 1, "max": 10, "step": 1, "mode": "box"}},
+    },
+}
+
+
+def _install_script_component(hass, entity_id: str, fields: dict) -> None:
+    hass.data["script"] = SimpleNamespace(
+        get_entity=lambda requested: SimpleNamespace(fields=fields)
+        if requested == entity_id
+        else None
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_entity_details_describes_script_field_schema(hass) -> None:
+    """Required flags, selectors, defaults, and examples reach the model."""
+    hass.states.async_set("script.detailed_weather_forecast", "off")
+    _install_script_component(
+        hass, "script.detailed_weather_forecast", FORECAST_SCRIPT_FIELDS
+    )
+    discovery = SmartDiscovery(hass)
+
+    with patch(
+        "custom_components.mcp_assist.discovery.async_should_expose",
+        return_value=True,
+    ):
+        details = await discovery.get_entity_details(
+            ["script.detailed_weather_forecast"]
+        )
+
+    assert details["script.detailed_weather_forecast"]["fields"] == {
+        "start_date": {
+            "name": "Start Date",
+            "description": "The start date/time for the forecast query",
+            "required": True,
+            "selector": {"type": "datetime", "format": "YYYY-MM-DD HH:MM:SS"},
+        },
+        "forecast_type": {
+            "name": "Forecast Type",
+            "description": "The granularity of the forecast",
+            "required": True,
+            "selector": {"type": "select", "options": ["hourly", "daily"]},
+            "example": "hourly",
+        },
+        "days": {
+            "selector": {"type": "number", "min": 1, "max": 10, "step": 1},
+            "default": 3,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_discover_entities_names_script_fields_compactly(hass) -> None:
+    """Discovery lists field names only; the full schema stays in details."""
+    hass.states.async_set("script.detailed_weather_forecast", "off")
+    hass.states.async_set("script.no_fields", "off")
+    _install_script_component(
+        hass, "script.detailed_weather_forecast", FORECAST_SCRIPT_FIELDS
+    )
+    discovery = SmartDiscovery(hass)
+
+    with patch(
+        "custom_components.mcp_assist.discovery.async_should_expose",
+        return_value=True,
+    ):
+        entities = await discovery.discover_entities(domain="script")
+
+    by_id = {entity["entity_id"]: entity for entity in entities}
+    forecast = by_id["script.detailed_weather_forecast"]
+    assert forecast["script_fields"] == ["start_date", "forecast_type", "days"]
+    assert forecast["required_script_fields"] == ["start_date", "forecast_type"]
+    assert "selector" not in str(forecast)
+    assert "script_fields" not in by_id["script.no_fields"]
 
 
 @pytest.mark.asyncio
