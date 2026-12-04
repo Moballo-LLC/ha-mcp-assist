@@ -19,7 +19,7 @@ import asyncio
 from contextlib import suppress
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Dict, List, Optional, Set
 from collections import defaultdict
 from datetime import datetime
@@ -33,6 +33,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.components.homeassistant import async_should_expose
 
+from .script_fields import get_script_fields
 from .const import (
     CONF_PROFILE_NAME,
     CONF_SERVER_TYPE,
@@ -788,9 +789,6 @@ class IndexManager:
         """Get script entities with field definitions."""
         entity_reg = er.async_get(self.hass)
 
-        # Access script component to get field definitions
-        script_component = self.hass.data.get("script")
-
         scripts = []
         for entity in entity_reg.entities.values():
             if entity.entity_id.startswith('script.'):
@@ -804,19 +802,17 @@ class IndexManager:
                         id=script_id,
                     )
 
-                    # Get fields from the script entity
-                    fields = None
-                    if script_component:
-                        script_entity = script_component.get_entity(entity.entity_id)
-                        if script_entity and hasattr(script_entity, 'fields') and script_entity.fields:
-                            fields = script_entity.fields
-
+                    fields = get_script_fields(self.hass, entity.entity_id)
                     if fields:
                         script_info["fields"] = {}
-                        # Extract field descriptions
                         for field_name, field_data in fields.items():
-                            desc = field_data.get('description', '') if isinstance(field_data, dict) else ''
-                            script_info["fields"][field_name] = {"description": desc} if desc else {}
+                            field_info = {}
+                            if isinstance(field_data, Mapping):
+                                if field_data.get("description"):
+                                    field_info["description"] = field_data["description"]
+                                if field_data.get("required") is True:
+                                    field_info["required"] = True
+                            script_info["fields"][field_name] = field_info
 
                     scripts.append(script_info)
 
