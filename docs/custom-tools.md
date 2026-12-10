@@ -291,6 +291,10 @@ Useful helpers include:
   one domain or a list of domains. Filtering by domain uses Home Assistant's
   state index instead of copying every state.
 - `format_datetime(...)` and `format_relative_time(...)`
+- `plan_white_light_request(hass, entity_ids, data)`: per-light service data
+  for a white or warm-white request (`WARM_WHITE_KELVIN` is 2700), or `None`
+  when `data` is not a white request. See the `perform_action` notes in the
+  tool reference.
 - `async_recorder_query(hass, sql, parameters, limit=...)`
 - `self.async_recorder_query(sql, parameters, limit=...)`
 
