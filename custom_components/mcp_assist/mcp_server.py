@@ -277,7 +277,7 @@ def _migrate_deprecated_light_color_temp(data: dict[str, Any]) -> str | None:
 
     try:
         numeric = float(raw_value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         numeric = math.nan
 
     if math.isfinite(numeric) and 100 <= numeric <= 1000:
@@ -2645,7 +2645,10 @@ class MCPServer(
                         "target": target_schema(),
                         "data": {
                             "type": "object",
-                            "description": "Additional parameters for the service (e.g., brightness: 50, temperature: 22). For white light use color_temp_kelvin (warm white is 2700, neutral 4000, daylight 6500) or a white color_name such as 'warm white'; each light gets its real white LEDs when it has them.",
+                            "description": (
+                                "Service parameters (e.g., brightness: 50). For white light use "
+                                "color_temp_kelvin or color_name such as 'warm white' (2700 K)."
+                            ),
                             "additionalProperties": True,
                         },
                     },
@@ -4809,21 +4812,21 @@ class MCPServer(
         if not valid_params:
             return self._build_text_tool_result(f"❌ Error: {validation_msg}", is_error=True)
 
-        # White and warm-white requests need different data per light: Kelvin,
-        # a dedicated white channel, or a device-specific white trigger.
         white_plan = None
-        if (
-            domain == "light"
-            and service in ("turn_on", "toggle")
-            and set(resolved_target) == {"entity_id"}
-        ):
-            white_plan = plan_white_light_request(
-                self.hass,
-                self._normalize_target_values(resolved_target["entity_id"]),
-                data,
-            )
-
+        completed_white_targets = []
+        active_white_targets = []
         try:
+            if (
+                domain == "light"
+                and service in ("turn_on", "toggle")
+                and set(resolved_target) == {"entity_id"}
+            ):
+                white_plan = plan_white_light_request(self.hass, resolved_target["entity_id"], data)
+                if white_plan is None and "color_temp_kelvin" in data:
+                    return self._build_text_tool_result(
+                        "Supply a positive, finite Kelvin value as the only color parameter.",
+                        is_error=True,
+                    )
             # Prepare service data
             service_data = {**resolved_target, **data}
 
@@ -4841,12 +4844,15 @@ class MCPServer(
                 response = None
                 wants_response = False
                 for group_entities, group_data in white_plan.groups:
+                    active_white_targets = group_entities
                     await self.hass.services.async_call(
                         domain=domain,
                         service=service,
                         service_data={"entity_id": group_entities, **group_data},
                         blocking=True,
                     )
+                    completed_white_targets.extend(group_entities)
+                active_white_targets = []
             else:
                 # Call the Home Assistant service with the validated service name
                 response = await self.hass.services.async_call(
@@ -4879,10 +4885,9 @@ class MCPServer(
                     for entity_id in white_plan.approximated
                     for state in (self.hass.states.get(entity_id),)
                 )
-                verb = "have" if len(white_plan.approximated) > 1 else "has"
                 result_text += (
-                    f"\n\nNote: {names} {verb} no white LEDs Home Assistant can select, "
-                    f"so {white_plan.kelvin} K white is approximated with its color LEDs."
+                    f"\n\nWhen lit, these targets approximate {white_plan.kelvin} K "
+                    f"using their color modes: {names}."
                 )
 
             serialized_response = None
@@ -4934,6 +4939,11 @@ class MCPServer(
 
         except Exception as err:
             error_msg = f"Service call failed: {redact_exception(err)}"
+            if active_white_targets and white_plan and len(white_plan.groups) > 1:
+                error_msg += f" Failed group: {', '.join(active_white_targets)}."
+                if completed_white_targets:
+                    error_msg += " Earlier calls completed for: " + ", ".join(completed_white_targets) + "."
+                error_msg += " Check the light states before retrying."
             _LOGGER.error("Service call failed (%s)", type(err).__name__)
             return self._build_text_tool_result(f"❌ Error: {error_msg}", is_error=True)
 

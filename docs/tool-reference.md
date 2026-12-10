@@ -46,13 +46,19 @@ larger values are treated as Kelvin supplied under the old key.
 White light requests are resolved per light. When `light.turn_on` or
 `light.toggle` targets entities with only `color_temp_kelvin`, or a white
 `color_name` (`white`, `warm white` and `soft white` mean 2700 K; `cool white`
-4000 K; `daylight` 6500 K), each light gets its real white: Kelvin for
-color-temperature lights, `white` for lights with a white mode, and the exact
-trigger color for known RGBW devices that expose their white LEDs only that way
-(Zigbee2MQTT Tuya TS0504B, whose white LEDs are warm). Other color lights keep
-Home Assistant's RGB approximation, and the tool result says which lights were
-approximated. External tools can reuse this through
-`plan_white_light_request` in the custom tool API.
+4000 K; `daylight` 6500 K), the tool chooses the service data for each light.
+For color-temperature and RGBWW lights it uses Kelvin within the light's
+reported range. Lights with a dedicated white mode use their fixed white
+channel. A requested brightness takes precedence; when no brightness is
+available, the white channel defaults to full brightness.
+On Zigbee2MQTT Tuya TS0504B lights with XY support, requests up to 3500 K
+select the warm-white channel. The result names lights that approximate white
+using their color modes.
+
+Lights that need the same settings share one service call. If one call fails,
+the tool stops and identifies the failed group and any earlier completed calls.
+Check the current states before retrying a toggle. External tools can use
+`plan_white_light_request` from the custom tool API to get the same groups.
 
 On Home Assistant 2026.12+, `perform_action` supports `timer_list` entities,
 such as a voice satellite's timer list: `create_timer` (`duration`, optional
