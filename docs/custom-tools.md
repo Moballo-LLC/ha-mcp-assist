@@ -293,8 +293,9 @@ Useful helpers include:
 - `format_datetime(...)` and `format_relative_time(...)`
 - `plan_white_light_request(hass, entity_ids, data)`: per-light service data
   for a white or warm-white request (`WARM_WHITE_KELVIN` is 2700), or `None`
-  when `data` is not a white request. See the `perform_action` notes in the
-  tool reference.
+  when `data` is not a white request. Pass one entity ID or an iterable of
+  IDs. Each ID appears once in the returned groups. See the `perform_action`
+  notes in the tool reference.
 - `async_recorder_query(hass, sql, parameters, limit=...)`
 - `self.async_recorder_query(sql, parameters, limit=...)`
 

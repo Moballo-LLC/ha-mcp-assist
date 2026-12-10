@@ -82,16 +82,18 @@ class WhiteLightPlan:
 
 
 def _normalize_name(value: Any) -> str:
-    return re.sub(r"[^a-z]", "", str(value or "").lower())
+    return re.sub(r"[\s_-]+", "", value.lower()) if isinstance(value, str) else ""
 
 
 def requested_white_kelvin(data: dict[str, Any]) -> int | None:
     """Return the Kelvin of a white-only request, or None for other requests."""
     color_keys = _COLOR_KEYS.intersection(data)
     if color_keys == {"color_temp_kelvin"}:
+        if isinstance(data["color_temp_kelvin"], bool):
+            return None
         try:
-            kelvin = int(round(float(data["color_temp_kelvin"])))
-        except (TypeError, ValueError):
+            kelvin = round(float(data["color_temp_kelvin"]))
+        except (TypeError, ValueError, OverflowError):
             return None
         return kelvin if kelvin > 0 else None
     if color_keys == {"color_name"}:
@@ -103,10 +105,13 @@ def _xy_white_channel_device(
     hass: HomeAssistant, entity_id: str
 ) -> XYWhiteChannelDevice | None:
     entry = er.async_get(hass).async_get(entity_id)
-    if entry is None or not entry.device_id:
+    if entry is None or entry.platform != "mqtt" or not entry.device_id:
         return None
     device = dr.async_get(hass).async_get(entry.device_id)
-    if device is None:
+    if device is None or not any(
+        domain == "mqtt" and identifier.startswith("zigbee2mqtt_")
+        for domain, identifier in device.identifiers
+    ):
         return None
     manufacturer = _normalize_name(device.manufacturer)
     for model in (getattr(device, "model_id", None), device.model):
@@ -121,16 +126,25 @@ def _white_data_for_light(
 ) -> tuple[dict[str, Any], bool]:
     """Return per-light color data and whether it is an RGB approximation."""
     state = hass.states.get(entity_id)
-    modes = set((state.attributes.get("supported_color_modes") or []) if state else [])
-    if not modes or "color_temp" in modes:
+    attrs = state.attributes if state else {}
+    modes = attrs.get("supported_color_modes") or ()
+    if not modes:
+        return {"color_temp_kelvin": kelvin}, False
+    if "color_temp" in modes or ("rgbww" in modes and "white" not in modes):
+        minimum, maximum = attrs.get("min_color_temp_kelvin"), attrs.get("max_color_temp_kelvin")
+        if isinstance(minimum, int) and isinstance(maximum, int) and 0 < minimum <= maximum:
+            kelvin = max(minimum, min(kelvin, maximum))
         return {"color_temp_kelvin": kelvin}, False
     if "white" in modes:
-        return {"white": True}, False
-    device = _xy_white_channel_device(hass, entity_id)
-    if device is not None and kelvin <= device.max_kelvin:
-        return {"xy_color": list(device.xy_color)}, False
-    if modes & _COLOR_MODES:
-        return {"color_temp_kelvin": kelvin}, "rgbww" not in modes
+        # HA resolves True to the light's brightness, which may be zero or
+        # missing when off. Explicit brightness and profiles still take precedence.
+        return {"white": True if attrs.get("brightness") else 255}, False
+    if "xy" in modes:
+        device = _xy_white_channel_device(hass, entity_id)
+        if device is not None and kelvin <= device.max_kelvin:
+            return {"xy_color": list(device.xy_color)}, False
+    if _COLOR_MODES.intersection(modes):
+        return {"color_temp_kelvin": kelvin}, True
     return {}, False
 
 
@@ -147,15 +161,15 @@ def plan_white_light_request(
         if key not in ("color_temp_kelvin", "color_name")
     }
     plan = WhiteLightPlan(kelvin=kelvin)
-    grouped: dict[tuple[tuple[str, Any], ...], list[str]] = {}
-    group_data: dict[tuple[tuple[str, Any], ...], dict[str, Any]] = {}
-    for entity_id in entity_ids:
+    grouped: dict[tuple, tuple[list[str], dict[str, Any]]] = {}
+    targets = (entity_ids,) if isinstance(entity_ids, str) else entity_ids
+    for entity_id in dict.fromkeys(targets):
         color_data, approximated = _white_data_for_light(hass, entity_id, kelvin)
         if approximated:
             plan.approximated.append(entity_id)
-        merged = {**base, **color_data}
-        key = tuple(sorted((k, repr(v)) for k, v in merged.items()))
-        grouped.setdefault(key, []).append(entity_id)
-        group_data[key] = merged
-    plan.groups = [(entities, group_data[key]) for key, entities in grouped.items()]
+        key = tuple((k, tuple(v) if isinstance(v, list) else v) for k, v in color_data.items())
+        if key not in grouped:
+            grouped[key] = ([], {**base, **color_data})
+        grouped[key][0].append(entity_id)
+    plan.groups = list(grouped.values())
     return plan
