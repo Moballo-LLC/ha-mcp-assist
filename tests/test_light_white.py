@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mcp_assist.light_white import (
     WARM_WHITE_KELVIN,
@@ -16,6 +15,7 @@ from custom_components.mcp_assist.light_white import (
     requested_white_kelvin,
 )
 from custom_components.mcp_assist.mcp_server import MCPServer
+from tests.ha_test_compat import MockConfigEntry
 
 CT_LAMP = "light.ct_lamp"
 WHITE_MODE_STRIP = "light.white_mode_strip"
