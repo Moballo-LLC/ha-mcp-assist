@@ -130,6 +130,7 @@ from .domain_registry import (
     TYPE_CONTROLLABLE,
     TYPE_READ_ONLY,
 )
+from .light_white import plan_white_light_request
 from .llm_providers import (
     LLMProvider,
     build_provider_settings,
@@ -2644,7 +2645,7 @@ class MCPServer(
                         "target": target_schema(),
                         "data": {
                             "type": "object",
-                            "description": "Additional parameters for the service (e.g., brightness: 50, temperature: 22)",
+                            "description": "Additional parameters for the service (e.g., brightness: 50, temperature: 22). For white light use color_temp_kelvin (warm white is 2700, neutral 4000, daylight 6500) or a white color_name such as 'warm white'; each light gets its real white LEDs when it has them.",
                             "additionalProperties": True,
                         },
                     },
@@ -4808,6 +4809,20 @@ class MCPServer(
         if not valid_params:
             return self._build_text_tool_result(f"❌ Error: {validation_msg}", is_error=True)
 
+        # White and warm-white requests need different data per light: Kelvin,
+        # a dedicated white channel, or a device-specific white trigger.
+        white_plan = None
+        if (
+            domain == "light"
+            and service in ("turn_on", "toggle")
+            and set(resolved_target) == {"entity_id"}
+        ):
+            white_plan = plan_white_light_request(
+                self.hass,
+                self._normalize_target_values(resolved_target["entity_id"]),
+                data,
+            )
+
         try:
             # Prepare service data
             service_data = {**resolved_target, **data}
@@ -4822,14 +4837,25 @@ class MCPServer(
                 response_support = SupportsResponse.NONE
             wants_response = response_support is not SupportsResponse.NONE
 
-            # Call the Home Assistant service with the validated service name
-            response = await self.hass.services.async_call(
-                domain=domain,
-                service=service,  # Use the mapped service name
-                service_data=service_data,
-                blocking=True,  # Wait for completion
-                return_response=wants_response,
-            )
+            if white_plan is not None:
+                response = None
+                wants_response = False
+                for group_entities, group_data in white_plan.groups:
+                    await self.hass.services.async_call(
+                        domain=domain,
+                        service=service,
+                        service_data={"entity_id": group_entities, **group_data},
+                        blocking=True,
+                    )
+            else:
+                # Call the Home Assistant service with the validated service name
+                response = await self.hass.services.async_call(
+                    domain=domain,
+                    service=service,  # Use the mapped service name
+                    service_data=service_data,
+                    blocking=True,  # Wait for completion
+                    return_response=wants_response,
+                )
 
             # Notify completion
             self.publish_progress(
@@ -4843,6 +4869,21 @@ class MCPServer(
             result_text = f"✅ Successfully executed {domain}.{service}"
             if service != action:
                 result_text += f" (mapped from '{action}')"
+
+            if white_plan is not None and white_plan.approximated:
+                names = ", ".join(
+                    str(
+                        (state.attributes.get("friendly_name") if state else None)
+                        or entity_id
+                    )
+                    for entity_id in white_plan.approximated
+                    for state in (self.hass.states.get(entity_id),)
+                )
+                verb = "have" if len(white_plan.approximated) > 1 else "has"
+                result_text += (
+                    f"\n\nNote: {names} {verb} no white LEDs Home Assistant can select, "
+                    f"so {white_plan.kelvin} K white is approximated with its color LEDs."
+                )
 
             serialized_response = None
             if wants_response and response is not None:

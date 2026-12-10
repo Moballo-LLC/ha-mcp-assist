@@ -29,6 +29,9 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.util import dt as dt_util
 
 from .const import CUSTOM_TOOL_SHARED_DIRECTORY, CUSTOM_TOOLS_DIRECTORY, DOMAIN
+from .light_white import (  # noqa: F401 - supported external tool API exports
+    WARM_WHITE_KELVIN, WhiteLightPlan, plan_white_light_request, requested_white_kelvin,
+)
 from .request_context import REQUEST_HA_CONTEXT
 from .trusted_context import (  # noqa: F401 - supported external tool API exports
     TRUSTED_CALL_CONTEXT_API_VERSION, TrustedCallContext, ToolAccessDenied,
