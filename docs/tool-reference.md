@@ -51,9 +51,18 @@ For color-temperature and RGBWW lights it uses Kelvin within the light's
 reported range. Lights with a dedicated white mode use their fixed white
 channel. A requested brightness takes precedence; when no brightness is
 available, the white channel defaults to full brightness.
-On Zigbee2MQTT Tuya TS0504B lights with XY support, requests up to 3500 K
-select the warm-white channel. The result names lights that approximate white
-using their color modes.
+
+Warm-white requests work out of the box. For Zigbee2MQTT Tuya TS0504B
+lights using XY mode, requests up to 3500 K continue to select the
+dedicated white LEDs. Their physical color depends on the attached strip.
+
+To calibrate an XY-capable light, add an optional row to Home Assistant's
+`light_profiles.csv`. Name the row `<entity_id>.<kelvin>k`,
+for example `light.desk.2700k,0.496,0.383,,` under the standard
+`id,x,y,brightness,transition` header. The white resolver uses only the XY
+coordinates and preserves the requested brightness and transition. Add a
+`6500k` row to customize daylight. Only a matching entity and temperature override the standard
+behavior. The result identifies lights using a generic RGB approximation.
 
 Lights that need the same settings share one service call. If one call fails,
 the tool stops and identifies the failed group and any earlier completed calls.
