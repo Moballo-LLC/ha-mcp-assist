@@ -593,6 +593,19 @@ identifies each dispatch, independent of provider call IDs. JSON arguments and
 metadata cannot assert this identity. Voice and satellite requests must have a
 native HA user; no administrator identity is inferred.
 
+A package can also opt into native dispatch by setting the top-level manifest field
+`trusted_call_timeout_seconds` to an integer from 1 to 120. This value bounds the entire
+tool call, including nested work. The original API opt-in keeps its 10-second deadline
+when this field is absent. Older loaders ignore the optional timeout field. Packages
+that require authenticated identity must keep the required API declaration and call
+`get_trusted_call_context()` before acting.
+
+For ordinary service calls, pass `context=self.get_service_call_context()` to
+`hass.services.async_call`. This forwards the original Home Assistant context,
+including one from an anonymous conversation. An invocation with no native dispatch
+has no caller attribution and returns `None`. Use the trusted identity and live
+permission checks for actions that require an authenticated caller.
+
 The context is available only during the active dispatch. Child tasks inherit
 its scope but it is revoked when the dispatch returns, is cancelled, or times
 out. Calling another tool through `call_mcp_tool` does not delegate identity;

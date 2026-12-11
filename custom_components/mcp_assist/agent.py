@@ -60,7 +60,7 @@ from .tool_schema import (
     tool_definition_name,
 )
 from .tool_effects import ToolEffect, get_tool_effect
-from .trusted_context import REQUEST_TRUSTED_SCOPE, new_dispatch_scope
+from .trusted_context import DEFAULT_TRUSTED_CALL_TIMEOUT, REQUEST_TRUSTED_SCOPE, new_dispatch_scope
 from .llm_providers import (
     LLMProvider,
     ProviderSettings,
@@ -3674,8 +3674,9 @@ class MCPAssistConversationEntity(ConversationEntity):
                 "id": request_id,
             }
             loader = self._get_shared_tools_loader()
-            needs_context = getattr(loader, "requires_trusted_call_context", None)
-            trusted = bool(callable(needs_context) and needs_context(tool_name) is True)
+            get_deadline = getattr(loader, "trusted_call_timeout", None)
+            deadline = get_deadline(tool_name) if callable(get_deadline) else None
+            trusted = type(deadline) is int
             tool_family = get_optional_tool_family(tool_name)
             if trusted or tool_family in _IN_PROCESS_BRIDGE_FAMILIES:
                 server = self.hass.data.get(DOMAIN, {}).get("shared_mcp_server")
@@ -3690,7 +3691,7 @@ class MCPAssistConversationEntity(ConversationEntity):
                     scope_token = REQUEST_TRUSTED_SCOPE.set(scope)
                     try:
                         try:
-                            async with asyncio.timeout(10):
+                            async with asyncio.timeout(deadline if trusted else DEFAULT_TRUSTED_CALL_TIMEOUT):
                                 result = await server.handle_tool_call(payload["params"])
                         except TimeoutError:
                             if scope is None or not scope.acquired:

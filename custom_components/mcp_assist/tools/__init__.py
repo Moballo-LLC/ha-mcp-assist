@@ -33,7 +33,7 @@ from .external_loader import (
 from .schema_utils import SchemaValidationError, validate_and_normalize_json_value
 
 from ..request_context import REQUEST_HA_CONTEXT
-from ..trusted_context import ACTIVE_LOADER_TOOL, ACTIVE_TRUSTED_INSTANCE, REQUEST_TRUSTED_SCOPE
+from ..trusted_context import ACTIVE_LOADER_TOOL, ACTIVE_TRUSTED_INSTANCE, DEFAULT_TRUSTED_CALL_TIMEOUT, REQUEST_TRUSTED_SCOPE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -348,10 +348,19 @@ class CustomToolsLoader:
 
     def requires_trusted_call_context(self, tool_name: str) -> bool:
         """Return whether a loaded external tool opts into trusted dispatch."""
+        return self.trusted_call_timeout(tool_name) is not None
+
+    def trusted_call_timeout(self, tool_name: str) -> int | None:
+        """Read the native dispatch deadline from the loaded external package."""
         entry = self._tool_registry.get(tool_name)
-        package = entry.loaded_tool_package if entry is not None else None
-        return bool(entry and entry.is_external and package is not None
-                    and ("trusted_call_context", 1) in package.manifest.api)
+        if entry is None or not entry.is_external or entry.loaded_tool_package is None:
+            return None
+        manifest = entry.loaded_tool_package.manifest
+        if manifest.trusted_call_timeout_seconds is not None:
+            return manifest.trusted_call_timeout_seconds
+        if ("trusted_call_context", 1) in manifest.api:
+            return DEFAULT_TRUSTED_CALL_TIMEOUT
+        return None
 
     def _capture_assist_tool_replacements(self) -> None:
         """Record which native Assist tools the loaded packages replace."""

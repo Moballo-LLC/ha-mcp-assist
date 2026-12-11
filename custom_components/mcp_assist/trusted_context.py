@@ -17,6 +17,8 @@ from .const import (
 )
 
 TRUSTED_CALL_CONTEXT_API_VERSION = 1
+DEFAULT_TRUSTED_CALL_TIMEOUT = 10
+MAX_TRUSTED_CALL_TIMEOUT = 120
 
 
 class ToolAccessDenied(PermissionError):
@@ -68,21 +70,36 @@ def new_dispatch_scope(entry, tool_name, context):
     return _DispatchScope(entry, tool_name, context, str(uuid4()))
 
 
-def _get_trusted_call_context(hass, instance) -> TrustedCallContext:
-    """Return native identity only during its opted-in dispatch's lifetime."""
+def _active_instance_scope(hass, instance) -> _DispatchScope | None:
     scope = REQUEST_TRUSTED_SCOPE.get()
-    if (scope is None or not scope.active or instance is None
-            or ACTIVE_TRUSTED_INSTANCE.get() is not instance):
-        raise ToolAccessDenied()
-    context = scope.context
-    if (not isinstance(context, Context) or not context.user_id
+    if scope is None:
+        return None
+    if (not scope.active or instance is None or ACTIVE_TRUSTED_INSTANCE.get() is not instance
             or hass.config_entries.async_get_entry(scope.entry.entry_id) is not scope.entry):
         raise ToolAccessDenied()
-    result = TrustedCallContext(context.user_id, scope.entry.entry_id, scope.dispatch_id, context)
-    if not scope.active:
+    if scope.context is not None and not isinstance(scope.context, Context):
+        raise ToolAccessDenied()
+    return scope
+
+
+def _service_call_context(hass, instance) -> Context | None:
+    """Forward native service attribution only inside the owning live dispatch."""
+    scope = _active_instance_scope(hass, instance)
+    if scope is None:
+        return None
+    scope.acquired = True
+    return scope.context
+
+
+def _get_trusted_call_context(hass, instance) -> TrustedCallContext:
+    """Return native identity only during its opted-in dispatch's lifetime."""
+    scope = _active_instance_scope(hass, instance)
+    if scope is None or scope.context is None or not scope.context.user_id:
         raise ToolAccessDenied()
     scope.acquired = True
-    return result
+    return TrustedCallContext(
+        scope.context.user_id, scope.entry.entry_id, scope.dispatch_id, scope.context
+    )
 
 
 async def async_check_profile_entity_access(
