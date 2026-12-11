@@ -2776,12 +2776,6 @@ class MCPServer(
                 is_error=True,
             )
 
-        metadata = params.get("_meta")
-        if isinstance(metadata, dict) and REGISTRY_REVISION_META in metadata:
-            revision = metadata[REGISTRY_REVISION_META]
-            if not isinstance(revision, str) or getattr(self.tools, "registry_revision", None) != revision:
-                return self._build_text_tool_result("Tool registration changed before dispatch.", is_error=True)
-
         if not self._is_tool_enabled(tool_name):
             # A disabled tool is a tool-level error (isError result), not a
             # JSON-RPC internal error (-32603), matching the unknown-tool path.
@@ -2827,8 +2821,12 @@ class MCPServer(
         elif tool_name == "generate_image":
             return await self.tool_generate_image(arguments, context=context)
         else:
-            # Check if it's a custom tool
             if self.tools and self.tools.is_custom_tool(tool_name):
+                metadata = params.get("_meta")
+                if isinstance(metadata, dict) and REGISTRY_REVISION_META in metadata:
+                    revision = metadata[REGISTRY_REVISION_META]
+                    if not isinstance(revision, str) or self.tools.registry_revision != revision:
+                        return self._build_text_tool_result("Tool registration changed before dispatch.", is_error=True)
                 return await self.tools.handle_tool_call(
                     tool_name,
                     arguments,

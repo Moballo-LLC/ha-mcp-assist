@@ -2,7 +2,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -580,12 +580,17 @@ async def test_registration_changed_while_building_metadata_rejects_pending_call
     hass, profile_entry_factory, monkeypatch,
 ):
     from custom_components.mcp_assist.agent import MCPAssistConversationEntity
+    from custom_components.mcp_assist.mcp_server import MCPServer
 
-    agent = MCPAssistConversationEntity(hass, profile_entry_factory())
-    loader = SimpleNamespace(registry_revision="original", trusted_call_timeout=lambda _: 10,
-                             get_tool_definition=lambda _: {"annotations": {"readOnlyHint": True}})
+    entry = profile_entry_factory()
+    agent = MCPAssistConversationEntity(hass, entry)
     handler = AsyncMock()
-    hass.data.setdefault(DOMAIN, {})["shared_mcp_server"] = SimpleNamespace(tools=loader, handle_tool_call=handler)
+    loader = SimpleNamespace(registry_revision="original", trusted_call_timeout=lambda _: 10,
+                             get_tool_definition=lambda _: {"annotations": {"readOnlyHint": True}},
+                             is_custom_tool=lambda _: True, handle_tool_call=handler)
+    server = MCPServer(hass, 8099, entry)
+    server.tools = loader
+    hass.data.setdefault(DOMAIN, {})["shared_mcp_server"] = server
     monkeypatch.setattr(agent, "_is_tool_configured_for_profile", lambda _: True)
 
     async def metadata(_):
@@ -631,7 +636,7 @@ async def test_server_rejects_stale_request_revision(hass, profile_entry_factory
     from custom_components.mcp_assist.mcp_server import MCPServer
 
     server = MCPServer(hass, 8099, profile_entry_factory())
-    server.tools = SimpleNamespace(registry_revision="current", handle_tool_call=AsyncMock())
+    server.tools = SimpleNamespace(registry_revision="current", is_custom_tool=lambda _: True, handle_tool_call=AsyncMock())
     result = await server.handle_tool_call({"name": "example_status", "arguments": {},
                                             "_meta": {api.REGISTRY_REVISION_META: "old"}})
     assert result["isError"]
@@ -684,3 +689,76 @@ async def test_registry_unavailable_during_reload_and_after_shutdown(hass, monke
     await loader.shutdown()
     assert loader.registry_revision is None
     assert not loader.external_tools_ready()
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["failure", "cancellation"])
+async def test_interrupted_package_reload_preserves_server_calls(hass, profile_entry_factory, tmp_path, monkeypatch, cancel):
+    from custom_components.mcp_assist import agent as agent_module
+    from custom_components.mcp_assist.mcp_server import MCPServer
+    from custom_components.mcp_assist.tools import CustomToolsLoader
+    from tests.test_custom_tools_loader import _write_external_tool_package
+
+    entry = profile_entry_factory()
+    agent = agent_module.MCPAssistConversationEntity(hass, entry)
+    server = MCPServer(hass, 8099, entry)
+    loader = CustomToolsLoader(hass)
+    server.tools = loader
+    hass.data.setdefault(DOMAIN, {})["shared_mcp_server"] = server
+    directory = _write_external_tool_package(tmp_path, tool_id="example")
+    external = ExternalCustomToolLoader(hass, tools_root=directory.parent, settings_root=tmp_path / "settings")
+    loader._external_loader = external
+    monkeypatch.setattr(loader, "_external_custom_tools_enabled", lambda: True)
+    monkeypatch.setattr(loader, "_load_builtin_toggle_specs", AsyncMock())
+    monkeypatch.setattr(loader, "_initialize_builtin_tools", AsyncMock())
+    monkeypatch.setattr(agent, "_is_tool_configured_for_profile", lambda _: True)
+    monkeypatch.setattr(agent, "_build_mcp_tool_call_context", AsyncMock(return_value={}))
+    await loader.initialize()
+    assert loader.is_custom_tool("example_status")
+
+    # Exercise the agent's HTTP payload and the real server dispatch without a listener.
+    def post(_url, *, json, **kwargs):
+        async def read_response():
+            return {"result": await server.handle_tool_call(json["params"])}
+
+        response = MagicMock()
+        response.__aenter__.return_value = SimpleNamespace(status=200, json=read_response)
+        return response
+
+    session = MagicMock()
+    session.__aenter__.return_value = SimpleNamespace(post=post)
+    monkeypatch.setattr(agent_module.aiohttp, "ClientSession", Mock(return_value=session))
+
+    original_load = external.load
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def interrupt_load(**kwargs):
+        started.set()
+        await finish.wait()
+        raise OSError("test package discovery interrupted")
+
+    monkeypatch.setattr(external, "load", interrupt_load)
+    reload_task = asyncio.create_task(loader.reload_tool_packages())
+    try:
+        await started.wait()
+        areas = await agent._call_mcp_tool("list_areas", {})
+        assert areas["content"][0]["text"].startswith("Available areas")
+        if cancel:
+            reload_task.cancel()
+        else:
+            finish.set()
+        with pytest.raises(asyncio.CancelledError if cancel else OSError):
+            await reload_task
+        areas = await agent._call_mcp_tool("list_areas", {})
+        assert areas["content"][0]["text"].startswith("Available areas")
+        assert (await agent._call_mcp_tool("example_status", {}))["isError"]
+
+        monkeypatch.setattr(external, "load", original_load)
+        await loader.reload_tool_packages()
+        recovered = await agent._call_mcp_tool("example_status", {})
+        assert recovered["isError"] is False
+        assert recovered["content"][0]["text"] == "sample ok"
+    finally:
+        finish.set()
+        await asyncio.gather(reload_task, return_exceptions=True)
+        await loader.shutdown()

@@ -632,7 +632,9 @@ Write-capable and mixed tools return `tool_result_uncertain` and a dispatch
 ID because a service may already have accepted the request. Use the read-only
 annotation only for tools whose operations are all reads.
 
-A package reload invalidates pending dispatches against the previous registry.
+A package reload invalidates pending package calls against the previous registry.
+If loading fails or is cancelled, package calls become available again after
+a successful reload. Server tools such as `list_areas` remain available.
 A detached worker that needs attribution must capture it during the active
 call. Recheck permissions for identified callers before deferred operations.
 This indicates an unknown result, not persistence or recovery. Use an inner
