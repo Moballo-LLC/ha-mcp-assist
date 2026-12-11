@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
 import importlib.util
@@ -132,101 +133,104 @@ class ExternalCustomToolLoader:
         self.last_scanned_packages = tuple(
             tool_dir.name for tool_dir, _is_symlink in package_dirs
         )
-        for tool_dir, is_symlink in package_dirs:
-            if allowed_tool_ids is not None and tool_dir.name not in allowed_tool_ids:
-                continue
+        async with AsyncExitStack() as rollback:
+            for tool_dir, is_symlink in package_dirs:
+                if allowed_tool_ids is not None and tool_dir.name not in allowed_tool_ids:
+                    continue
 
-            if is_symlink:
-                _LOGGER.warning(
-                    "Skipping %s %s because symlinked directories are not allowed.",
-                    self._package_log_label,
-                    tool_dir,
-                )
-                self.last_load_errors.append(
-                    {"tool_dir": tool_dir.name, "error": "Symlinked package directories are not allowed"}
-                )
-                continue
+                if is_symlink:
+                    _LOGGER.warning(
+                        "Skipping %s %s because symlinked directories are not allowed.",
+                        self._package_log_label,
+                        tool_dir,
+                    )
+                    self.last_load_errors.append(
+                        {"tool_dir": tool_dir.name, "error": "Symlinked package directories are not allowed"}
+                    )
+                    continue
 
-            tool: MCPAssistExternalTool | None = None
-            try:
-                manifest = await self._load_manifest(tool_dir)
-                if manifest.tool_id in reserved_ids or manifest.tool_id in seen_tool_ids:
-                    raise ValueError(
-                        f"Manifest id {manifest.tool_id!r} conflicts with an existing tool package"
-                    )
-                # Importing the entrypoint runs the package's top-level code and
-                # reads from disk, so keep that off the event loop — but
-                # construct the tool back on the loop, since a package __init__
-                # may touch hass registries/states or create loop-bound objects.
-                tool_class = await self.hass.async_add_executor_job(
-                    self._import_tool_class, tool_dir, manifest
-                )
-                tool = tool_class(self.hass, manifest, tool_dir)
-                settings_schema = self._normalize_settings_schema(
-                    manifest,
-                    tool.get_settings_schema(),
-                )
-                shared_settings, shared_settings_path = await self._load_shared_settings(
-                    manifest,
-                    settings_schema,
-                )
-                tool._set_loaded_settings(shared_settings)
-                await tool.initialize()
-                tool_definitions = self._normalize_tool_definitions(
-                    manifest,
-                    tool.get_tool_definitions(),
-                    reserved_tool_names=reserved,
-                )
-                tool_names = tuple(
-                    str(tool_definition["name"]) for tool_definition in tool_definitions
-                )
-                reserved.update(tool_names)
-                prompt_instructions = await self._build_prompt_instructions(
-                    tool_dir,
-                    manifest,
-                    tool,
-                    tool_names,
-                )
-                loaded.append(
-                    LoadedToolPackage(
-                        manifest=manifest,
-                        instance=tool,
-                        tool_definitions=tuple(tool_definitions),
-                        tool_names=tool_names,
-                        prompt_instructions=prompt_instructions,
-                        settings_schema=settings_schema,
-                        shared_settings=shared_settings,
-                        shared_settings_path=shared_settings_path,
-                    )
-                )
-                seen_tool_ids.add(manifest.tool_id)
-                _LOGGER.info(
-                    "Loaded %s %s with %d tool(s)",
-                    self._package_log_label,
-                    manifest.tool_id,
-                    len(tool_names),
-                )
-            except Exception as err:
-                if tool is not None:
-                    try:
-                        await tool.async_shutdown()
-                    except Exception as shutdown_err:
-                        _LOGGER.debug(
-                            "%s cleanup also failed (%s)",
-                            self._package_log_label,
-                            type(shutdown_err).__name__,
+                package_cleanup = AsyncExitStack()
+                rollback.push_async_callback(package_cleanup.aclose)
+                try:
+                    manifest = await self._load_manifest(tool_dir)
+                    if manifest.tool_id in reserved_ids or manifest.tool_id in seen_tool_ids:
+                        raise ValueError(
+                            f"Manifest id {manifest.tool_id!r} conflicts with an existing tool package"
                         )
-                safe_error = redact_exception(err)
-                _LOGGER.error(
-                    "Failed to load %s (%s)",
-                    self._package_log_label,
-                    type(err).__name__,
-                )
-                self.last_load_errors.append(
-                    {"tool_dir": tool_dir.name, "error": safe_error}
-                )
+                    # Importing the entrypoint runs the package's top-level code and
+                    # reads from disk, so keep that off the event loop — but
+                    # construct the tool back on the loop, since a package __init__
+                    # may touch hass registries/states or create loop-bound objects.
+                    tool_class = await self.hass.async_add_executor_job(
+                        self._import_tool_class, tool_dir, manifest
+                    )
+                    tool = tool_class(self.hass, manifest, tool_dir)
+                    package_cleanup.push_async_callback(self._shutdown_failed_package, tool)
+                    settings_schema = self._normalize_settings_schema(
+                        manifest,
+                        tool.get_settings_schema(),
+                    )
+                    shared_settings, shared_settings_path = await self._load_shared_settings(
+                        manifest,
+                        settings_schema,
+                    )
+                    tool._set_loaded_settings(shared_settings)
+                    await tool.initialize()
+                    tool_definitions = self._normalize_tool_definitions(
+                        manifest,
+                        tool.get_tool_definitions(),
+                        reserved_tool_names=reserved,
+                    )
+                    tool_names = tuple(
+                        str(tool_definition["name"]) for tool_definition in tool_definitions
+                    )
+                    prompt_instructions = await self._build_prompt_instructions(
+                        tool_dir,
+                        manifest,
+                        tool,
+                        tool_names,
+                    )
+                    loaded.append(
+                        LoadedToolPackage(
+                            manifest=manifest,
+                            instance=tool,
+                            tool_definitions=tuple(tool_definitions),
+                            tool_names=tool_names,
+                            prompt_instructions=prompt_instructions,
+                            settings_schema=settings_schema,
+                            shared_settings=shared_settings,
+                            shared_settings_path=shared_settings_path,
+                        )
+                    )
+                    reserved.update(tool_names)
+                    seen_tool_ids.add(manifest.tool_id)
+                    _LOGGER.info(
+                        "Loaded %s %s with %d tool(s)",
+                        self._package_log_label,
+                        manifest.tool_id,
+                        len(tool_names),
+                    )
+                except Exception as err:
+                    await package_cleanup.aclose()
+                    safe_error = redact_exception(err)
+                    _LOGGER.error(
+                        "Failed to load %s (%s)",
+                        self._package_log_label,
+                        type(err).__name__,
+                    )
+                    self.last_load_errors.append(
+                        {"tool_dir": tool_dir.name, "error": safe_error}
+                    )
 
+            # The caller assumes ownership of all surviving instances together.
+            rollback.pop_all()
         return loaded
+
+    async def _shutdown_failed_package(self, tool: MCPAssistExternalTool) -> None:
+        try:
+            await tool.async_shutdown()
+        except Exception as err:
+            _LOGGER.debug("%s cleanup also failed (%s)", self._package_log_label, type(err).__name__)
 
     def _discover_package_dirs(self, tools_root: Path) -> list[tuple[Path, bool]]:
         """Return sorted candidate package directories and whether they are symlinks."""

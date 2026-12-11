@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 import logging
@@ -1625,3 +1626,51 @@ async def test_external_loader_rejects_path_like_profile_entry_ids(hass, tmp_pat
 
     with pytest.raises(ValueError, match="Invalid profile entry ID"):
         await loader.load_profile_settings(loaded_tool, "../../etc")
+
+async def test_cancelled_multi_package_load_cleans_listeners_before_retry(hass, tmp_path, monkeypatch):
+    first = _write_external_tool_package(tmp_path, tool_id="first")
+    _write_external_tool_package(tmp_path, tool_id="second")
+    loader = ExternalCustomToolLoader(hass, tools_root=first.parent, settings_root=tmp_path / "settings")
+    import_class = loader._import_tool_class
+    active = {}
+    stopped = []
+    second_started = asyncio.Event()
+    resume = asyncio.Event()
+
+    def listening_class(directory, manifest):
+        original = import_class(directory, manifest)
+
+        class ListeningPackage(original):
+            async def initialize(self):
+                active[self] = manifest.tool_id
+                if manifest.tool_id == "second":
+                    second_started.set()
+                    await resume.wait()
+
+            async def async_shutdown(self):
+                stopped.append(active.pop(self))
+
+        return ListeningPackage
+
+    monkeypatch.setattr(loader, "_import_tool_class", listening_class)
+    attempt = asyncio.create_task(loader.load())
+    try:
+        await asyncio.wait_for(second_started.wait(), 5)
+        assert sorted(active.values()) == ["first", "second"]
+        attempt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+        assert not active
+        assert stopped == ["second", "first"]
+    finally:
+        resume.set()
+        await asyncio.gather(attempt, return_exceptions=True)
+
+    packages = await loader.load()
+    try:
+        assert sorted(active.values()) == ["first", "second"]
+        assert set(active) == {package.instance for package in packages}
+    finally:
+        for package in packages:
+            await package.instance.async_shutdown()
+    assert not active
