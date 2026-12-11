@@ -632,14 +632,16 @@ async def test_settings_reload_rejects_retired_package(hass, tmp_path, monkeypat
     await packages[0].instance.async_shutdown()
 
 
-async def test_server_rejects_stale_request_revision(hass, profile_entry_factory):
+@pytest.mark.parametrize("revision", ["old", None], ids=["stale", "unavailable"])
+async def test_server_rejects_stale_request_revision(hass, profile_entry_factory, revision):
     from custom_components.mcp_assist.mcp_server import MCPServer
 
     server = MCPServer(hass, 8099, profile_entry_factory())
     server.tools = SimpleNamespace(registry_revision="current", is_custom_tool=lambda _: True, handle_tool_call=AsyncMock())
     result = await server.handle_tool_call({"name": "example_status", "arguments": {},
-                                            "_meta": {api.REGISTRY_REVISION_META: "old"}})
+                                            "_meta": {api.REGISTRY_REVISION_META: revision}})
     assert result["isError"]
+    assert "registration changed" in result["content"][0]["text"]
     server.tools.handle_tool_call.assert_not_awaited()
 
 

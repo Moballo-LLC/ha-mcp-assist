@@ -1627,14 +1627,16 @@ async def test_external_loader_rejects_path_like_profile_entry_ids(hass, tmp_pat
     with pytest.raises(ValueError, match="Invalid profile entry ID"):
         await loader.load_profile_settings(loaded_tool, "../../etc")
 
-async def test_cancelled_multi_package_load_cleans_listeners_before_retry(hass, tmp_path, monkeypatch):
+
+@pytest.mark.parametrize("during_shutdown", [False, True], ids=["initialize", "cleanup"])
+async def test_cancelled_multi_package_load_cleans_listeners_before_retry(hass, tmp_path, monkeypatch, during_shutdown):
     first = _write_external_tool_package(tmp_path, tool_id="first")
     _write_external_tool_package(tmp_path, tool_id="second")
     loader = ExternalCustomToolLoader(hass, tools_root=first.parent, settings_root=tmp_path / "settings")
     import_class = loader._import_tool_class
     active = {}
     stopped = []
-    second_started = asyncio.Event()
+    interrupt_here = asyncio.Event()
     resume = asyncio.Event()
 
     def listening_class(directory, manifest):
@@ -1643,21 +1645,33 @@ async def test_cancelled_multi_package_load_cleans_listeners_before_retry(hass, 
         class ListeningPackage(original):
             async def initialize(self):
                 active[self] = manifest.tool_id
-                if manifest.tool_id == "second":
-                    second_started.set()
+                if manifest.tool_id == "second" and not resume.is_set():
+                    if during_shutdown:
+                        raise ValueError("test package failed after registering a listener")
+                    interrupt_here.set()
                     await resume.wait()
 
             async def async_shutdown(self):
-                stopped.append(active.pop(self))
+                if manifest.tool_id == "second" and during_shutdown and not resume.is_set():
+                    interrupt_here.set()
+                    await resume.wait()
+                stopped.append(manifest.tool_id)
+                del active[self]
 
         return ListeningPackage
 
     monkeypatch.setattr(loader, "_import_tool_class", listening_class)
     attempt = asyncio.create_task(loader.load())
     try:
-        await asyncio.wait_for(second_started.wait(), 5)
+        await asyncio.wait_for(interrupt_here.wait(), 5)
         assert sorted(active.values()) == ["first", "second"]
         attempt.cancel()
+        if during_shutdown:
+            await asyncio.sleep(0)
+            attempt.cancel()
+            await asyncio.sleep(0)
+            assert not attempt.done()
+            resume.set()
         with pytest.raises(asyncio.CancelledError):
             await attempt
         assert not active

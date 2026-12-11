@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -227,10 +228,21 @@ class ExternalCustomToolLoader:
         return loaded
 
     async def _shutdown_failed_package(self, tool: MCPAssistExternalTool) -> None:
+        """Finish the one shutdown hook we own before propagating cancellation."""
+        interrupted = None
         try:
-            await tool.async_shutdown()
+            shutdown = asyncio.ensure_future(tool.async_shutdown())
+            while not shutdown.done():
+                try:
+                    await asyncio.shield(shutdown)
+                except asyncio.CancelledError as err:
+                    # Repeated cancellation must not abandon a partially removed listener.
+                    interrupted = err
+            shutdown.result()
         except Exception as err:
             _LOGGER.debug("%s cleanup also failed (%s)", self._package_log_label, type(err).__name__)
+        if interrupted is not None:
+            raise interrupted
 
     def _discover_package_dirs(self, tools_root: Path) -> list[tuple[Path, bool]]:
         """Return sorted candidate package directories and whether they are symlinks."""
