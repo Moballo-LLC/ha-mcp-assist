@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 import logging
@@ -1625,3 +1626,65 @@ async def test_external_loader_rejects_path_like_profile_entry_ids(hass, tmp_pat
 
     with pytest.raises(ValueError, match="Invalid profile entry ID"):
         await loader.load_profile_settings(loaded_tool, "../../etc")
+
+
+@pytest.mark.parametrize("during_shutdown", [False, True], ids=["initialize", "cleanup"])
+async def test_cancelled_multi_package_load_cleans_listeners_before_retry(hass, tmp_path, monkeypatch, during_shutdown):
+    first = _write_external_tool_package(tmp_path, tool_id="first")
+    _write_external_tool_package(tmp_path, tool_id="second")
+    loader = ExternalCustomToolLoader(hass, tools_root=first.parent, settings_root=tmp_path / "settings")
+    import_class = loader._import_tool_class
+    active = {}
+    stopped = []
+    interrupt_here = asyncio.Event()
+    resume = asyncio.Event()
+
+    def listening_class(directory, manifest):
+        original = import_class(directory, manifest)
+
+        class ListeningPackage(original):
+            async def initialize(self):
+                active[self] = manifest.tool_id
+                if manifest.tool_id == "second" and not resume.is_set():
+                    if during_shutdown:
+                        raise ValueError("test package failed after registering a listener")
+                    interrupt_here.set()
+                    await resume.wait()
+
+            async def async_shutdown(self):
+                if manifest.tool_id == "second" and during_shutdown and not resume.is_set():
+                    interrupt_here.set()
+                    await resume.wait()
+                stopped.append(manifest.tool_id)
+                del active[self]
+
+        return ListeningPackage
+
+    monkeypatch.setattr(loader, "_import_tool_class", listening_class)
+    attempt = asyncio.create_task(loader.load())
+    try:
+        await asyncio.wait_for(interrupt_here.wait(), 5)
+        assert sorted(active.values()) == ["first", "second"]
+        attempt.cancel()
+        if during_shutdown:
+            await asyncio.sleep(0)
+            attempt.cancel()
+            await asyncio.sleep(0)
+            assert not attempt.done()
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+        assert not active
+        assert stopped == ["second", "first"]
+    finally:
+        resume.set()
+        await asyncio.gather(attempt, return_exceptions=True)
+
+    packages = await loader.load()
+    try:
+        assert sorted(active.values()) == ["first", "second"]
+        assert set(active) == {package.instance for package in packages}
+    finally:
+        for package in packages:
+            await package.instance.async_shutdown()
+    assert not active

@@ -3650,9 +3650,7 @@ class MCPAssistConversationEntity(ConversationEntity):
             }
 
         loader = self._get_shared_tools_loader()
-        registered = getattr(loader, "registry_revision", "")
-        if registered is None:
-            return {"isError": True, "content": [{"type": "text", "text": "Tool packages are reloading."}]}
+        registered = getattr(loader, "registry_revision", None)
         revision = registered if isinstance(registered, str) and registered else None
         get_deadline = getattr(loader, "trusted_call_timeout", None)
         deadline = get_deadline(tool_name) if callable(get_deadline) else None
@@ -3682,12 +3680,10 @@ class MCPAssistConversationEntity(ConversationEntity):
                 },
                 "id": request_id,
             }
-            if revision is not None:
-                current_loader = self._get_shared_tools_loader()
-                if current_loader is not loader or current_loader.registry_revision != revision:
-                    return {"isError": True, "content": [{"type": "text", "text": "Tool registration changed before dispatch."}]}
-                # Carries freshness only. HTTP callers cannot use this to acquire native identity.
-                payload["params"]["_meta"] = {REGISTRY_REVISION_META: revision}
+            # The server checks this at package dispatch. Its own handlers do not
+            # depend on package availability. None cannot authorize a newly loaded package.
+            approved_revision = revision if self._get_shared_tools_loader() is loader else None
+            payload["params"]["_meta"] = {REGISTRY_REVISION_META: approved_revision}
             tool_family = get_optional_tool_family(tool_name)
             if trusted or tool_family in _IN_PROCESS_BRIDGE_FAMILIES:
                 server = self.hass.data.get(DOMAIN, {}).get("shared_mcp_server")
