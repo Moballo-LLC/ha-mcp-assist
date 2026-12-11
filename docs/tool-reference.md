@@ -52,17 +52,18 @@ reported range. Lights with a dedicated white mode use their fixed white
 channel. A requested brightness takes precedence; when no brightness is
 available, the white channel defaults to full brightness.
 
-Warm-white requests work out of the box. For Zigbee2MQTT Tuya TS0504B
-lights using XY mode, requests up to 3500 K continue to select the
-dedicated white LEDs. Their physical color depends on the attached strip.
+Warm-white requests work out of the box; no configuration is required. Other
+color lights use Home Assistant's own Kelvin conversion, and the result names
+the lights that approximate white with their color LEDs.
 
-To calibrate an XY-capable light, add an optional row to Home Assistant's
-`light_profiles.csv`. Name the row `<entity_id>.<kelvin>k`,
-for example `light.desk.2700k,0.496,0.383,,` under the standard
-`id,x,y,brightness,transition` header. The white resolver uses only the XY
-coordinates and preserves the requested brightness and transition. Add a
-`6500k` row to customize daylight. Only a matching entity and temperature override the standard
-behavior. The result identifies lights using a generic RGB approximation.
+Some XY lights render that conversion poorly, or switch to separate white LEDs
+only for one exact XY point. To calibrate one, add an optional row to Home
+Assistant's [`light_profiles.csv`](https://www.home-assistant.io/integrations/light/)
+named `<entity_id>.<kelvin>k`, for example `light.desk.2700k,0.496,0.383,,`
+under the standard `id,x,y,brightness,transition` header. A request for that
+exact light and temperature sends those XY coordinates unchanged; the
+requested brightness and transition still apply. Add a `6500k` row to customize
+daylight. Profiles for other lights or temperatures change nothing.
 
 Lights that need the same settings share one service call. If one call fails,
 the tool stops and identifies the failed group and any earlier completed calls.
