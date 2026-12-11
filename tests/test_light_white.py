@@ -98,9 +98,11 @@ def _set_strip_profiles(hass):
     hass.data[DATA_PROFILES] = profiles
 
 
-async def test_plan_uses_each_lights_real_white(hass) -> None:
+@pytest.mark.parametrize("has_preset", [False, True])
+async def test_plan_uses_each_lights_real_white(hass, has_preset) -> None:
     _register_tuya_strip(hass)
-    _set_strip_profiles(hass)
+    if has_preset:
+        _set_strip_profiles(hass)
     _set_lights(hass)
 
     plan = plan_white_light_request(
@@ -115,7 +117,10 @@ async def test_plan_uses_each_lights_real_white(hass) -> None:
     assert groups == {
         (CT_LAMP, RGB_BULB, RGBWW_BULB): {"brightness_pct": 80, "color_temp_kelvin": 2700},
         (WHITE_MODE_STRIP,): {"brightness_pct": 80, "white": 255},
-        (TUYA_STRIP,): {"brightness_pct": 80, "xy_color": [0.496, 0.383]},
+        (TUYA_STRIP,): {
+            "brightness_pct": 80,
+            "xy_color": [0.496, 0.383] if has_preset else [0.323, 0.329],
+        },
         (DIMMER,): {"brightness_pct": 80},
     }
     assert plan.approximated == [RGB_BULB]
@@ -147,13 +152,15 @@ async def test_plan_ignores_other_tuya_models_and_non_white_requests(hass) -> No
     assert plan_white_light_request(hass, [TUYA_STRIP], {"rgb_color": [1, 2, 3]}) is None
 
 
+@pytest.mark.parametrize("has_preset", [False, True])
 async def test_perform_action_sends_per_light_white(
-    hass, profile_entry_factory, system_entry_factory
+    hass, profile_entry_factory, system_entry_factory, has_preset
 ) -> None:
     """Warm white through perform_action reaches each light's real white."""
     system_entry_factory()
     _register_tuya_strip(hass)
-    _set_strip_profiles(hass)
+    if has_preset:
+        _set_strip_profiles(hass)
     _set_lights(hass)
     hass.states.async_set(
         RGB_BULB, "off", {"supported_color_modes": ["rgb"], "friendly_name": "Patio Bulb"}
@@ -178,7 +185,11 @@ async def test_perform_action_sends_per_light_white(
 
     assert calls == [
         {"entity_id": [CT_LAMP, RGB_BULB], "brightness_pct": 100, "color_temp_kelvin": 2700},
-        {"entity_id": [TUYA_STRIP], "brightness_pct": 100, "xy_color": [0.496, 0.383]},
+        {
+            "entity_id": [TUYA_STRIP],
+            "brightness_pct": 100,
+            "xy_color": [0.496, 0.383] if has_preset else [0.323, 0.329],
+        },
     ]
     text = result["content"][0]["text"]
     assert text.startswith("✅ Successfully executed light.turn_on")
@@ -234,8 +245,30 @@ async def test_plan_limits_kelvin_per_target_and_deduplicates(hass) -> None:
     assert cool.groups == [([CT_LAMP], {"color_temp_kelvin": 5000})]
 
 
-async def test_unconfigured_strip_uses_kelvin_even_when_model_matches(hass) -> None:
+@pytest.mark.parametrize(
+    "profile_name",
+    [None, f"{CT_LAMP}.3500k", f"{TUYA_STRIP}.default", f"{TUYA_STRIP}.2700k"],
+)
+async def test_no_matching_preset_preserves_released_threshold(hass, profile_name):
     _register_tuya_strip(hass)
+    _set_lights(hass)
+    if profile_name is not None:
+        profiles = Profiles(hass)
+        profiles.data[profile_name] = Profile(profile_name, 0.496, 0.383, None)
+        hass.data[DATA_PROFILES] = profiles
+    for kelvin, expected in [
+        (3500, {"xy_color": [0.323, 0.329]}),
+        (3501, {"color_temp_kelvin": 3501}),
+    ]:
+        plan = plan_white_light_request(
+            hass, TUYA_STRIP, {"color_temp_kelvin": kelvin, "transition": 2}
+        )
+        assert plan.groups == [([TUYA_STRIP], {"transition": 2, **expected})]
+        assert plan.approximated == ([] if kelvin == 3500 else [TUYA_STRIP])
+
+
+async def test_tuya_model_on_other_mqtt_device_keeps_kelvin(hass) -> None:
+    _register_tuya_strip(hass, identifier="other_test_device")
     _set_lights(hass)
     plan = plan_white_light_request(hass, TUYA_STRIP, {"color_name": "white"})
     assert plan.groups == [([TUYA_STRIP], {"color_temp_kelvin": 2700})]
