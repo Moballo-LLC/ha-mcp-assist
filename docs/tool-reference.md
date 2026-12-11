@@ -51,8 +51,10 @@ For color-temperature and RGBWW lights it uses Kelvin within the light's
 reported range. Lights with a dedicated white mode use their fixed white
 channel. A requested brightness takes precedence; when no brightness is
 available, the white channel defaults to full brightness.
-On Zigbee2MQTT Tuya TS0504B lights with XY support, requests up to 3500 K
-select the warm-white channel. The result names lights that approximate white
+On Zigbee2MQTT Tuya TS0504B lights with XY support, requests of 5000 K or
+more select the strip's cool-white LEDs. Warmer requests use Home Assistant's
+Kelvin mix 300 K higher than requested, so warm white (2700 K) is sent as
+3000 K, which matches warm white on these strips. The result names lights that approximate white
 using their color modes.
 
 Lights that need the same settings share one service call. If one call fails,

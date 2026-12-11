@@ -7,8 +7,9 @@ module turns a white request into the data each light needs:
 
 * a light with ``color_temp`` mode receives the requested Kelvin;
 * a light with Home Assistant's ``white`` mode uses that dedicated channel;
-* a known device whose white LEDs are reachable only through one exact color
-  receives that trigger color, when its fixed white suits the request;
+* a known RGBW strip whose fixed white LEDs are reachable only through one
+  exact color receives that trigger color when its white suits the request,
+  and otherwise a calibrated Kelvin mix from its color LEDs;
 * other color lights keep Home Assistant's Kelvin approximation;
 * brightness and on/off lights simply turn on, since white is their only color.
 """
@@ -58,17 +59,27 @@ _COLOR_MODES = frozenset({"hs", "xy", "rgb", "rgbw", "rgbww"})
 
 @dataclass(frozen=True)
 class XYWhiteChannelDevice:
-    """A device whose white LEDs turn on only for one exact xy color."""
+    """A device whose white LEDs turn on only for one exact xy color.
+
+    Requests of at least ``min_kelvin`` use the white LEDs. Warmer requests
+    use Home Assistant's Kelvin mix shifted by ``mix_kelvin_offset``, which
+    corrects the strip's color LEDs so the mix looks like the requested white.
+    """
 
     xy_color: tuple[float, float]
-    max_kelvin: int
+    min_kelvin: int
+    mix_kelvin_offset: int = 0
 
 
 # Zigbee2MQTT's TS0504B converter switches to the white LEDs (tuyaRgbMode
-# enable=0) only for Home Assistant's white-picker xy. Its white LEDs are warm
-# (the converter's color temperature range is 454-500 mireds).
+# enable=0) only for Home Assistant's white-picker xy. Those LEDs are cool
+# white, despite the converter's 454-500 mired range. Seen on the strip, HA's
+# 3000 K mix (xy 0.496, 0.383) matches a 2700 K warm white; 2700 K looks
+# orange and 3300 K looks cool.
 XY_WHITE_CHANNEL_DEVICES: dict[tuple[str, str], XYWhiteChannelDevice] = {
-    ("tuya", "ts0504b"): XYWhiteChannelDevice(xy_color=(0.323, 0.329), max_kelvin=3500),
+    ("tuya", "ts0504b"): XYWhiteChannelDevice(
+        xy_color=(0.323, 0.329), min_kelvin=5000, mix_kelvin_offset=300
+    ),
 }
 
 
@@ -141,8 +152,10 @@ def _white_data_for_light(
         return {"white": True if attrs.get("brightness") else 255}, False
     if "xy" in modes:
         device = _xy_white_channel_device(hass, entity_id)
-        if device is not None and kelvin <= device.max_kelvin:
-            return {"xy_color": list(device.xy_color)}, False
+        if device is not None:
+            if kelvin >= device.min_kelvin:
+                return {"xy_color": list(device.xy_color)}, False
+            return {"color_temp_kelvin": kelvin + device.mix_kelvin_offset}, False
     if _COLOR_MODES.intersection(modes):
         return {"color_temp_kelvin": kelvin}, True
     return {}, False

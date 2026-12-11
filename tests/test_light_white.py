@@ -101,21 +101,27 @@ async def test_plan_uses_each_lights_real_white(hass) -> None:
     assert groups == {
         (CT_LAMP, RGB_BULB, RGBWW_BULB): {"brightness_pct": 80, "color_temp_kelvin": 2700},
         (WHITE_MODE_STRIP,): {"brightness_pct": 80, "white": 255},
-        (TUYA_STRIP,): {"brightness_pct": 80, "xy_color": [0.323, 0.329]},
+        (TUYA_STRIP,): {"brightness_pct": 80, "color_temp_kelvin": 3000},
         (DIMMER,): {"brightness_pct": 80},
     }
     assert plan.approximated == [RGB_BULB]
 
 
-async def test_plan_keeps_cool_white_off_a_warm_only_white_channel(hass) -> None:
+async def test_plan_uses_cool_white_leds_only_for_cool_requests(hass) -> None:
     _register_tuya_strip(hass)
     _set_lights(hass)
 
-    plan = plan_white_light_request(hass, [TUYA_STRIP], {"color_temp_kelvin": 5000})
-
-    assert plan is not None
-    assert plan.groups == [([TUYA_STRIP], {"color_temp_kelvin": 5000})]
-    assert plan.approximated == [TUYA_STRIP]
+    for request, expected in (
+        ({"color_temp_kelvin": 5000}, {"xy_color": [0.323, 0.329]}),
+        ({"color_name": "daylight"}, {"xy_color": [0.323, 0.329]}),
+        ({"color_temp_kelvin": 4999}, {"color_temp_kelvin": 5299}),
+        ({"color_name": "cool white"}, {"color_temp_kelvin": 4300}),
+        ({"color_name": "white"}, {"color_temp_kelvin": 3000}),
+    ):
+        plan = plan_white_light_request(hass, [TUYA_STRIP], request)
+        assert plan is not None
+        assert plan.groups == [([TUYA_STRIP], expected)], request
+        assert plan.approximated == []
 
 
 async def test_plan_ignores_other_tuya_models_and_non_white_requests(hass) -> None:
@@ -160,7 +166,7 @@ async def test_perform_action_sends_per_light_white(
 
     assert calls == [
         {"entity_id": [CT_LAMP, RGB_BULB], "brightness_pct": 100, "color_temp_kelvin": 2700},
-        {"entity_id": [TUYA_STRIP], "brightness_pct": 100, "xy_color": [0.323, 0.329]},
+        {"entity_id": [TUYA_STRIP], "brightness_pct": 100, "color_temp_kelvin": 3000},
     ]
     text = result["content"][0]["text"]
     assert text.startswith("✅ Successfully executed light.turn_on")
