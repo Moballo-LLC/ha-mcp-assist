@@ -21,6 +21,7 @@ from ..const import (
 )
 from ..custom_tool_api import MCPAssistCustomToolManifest, MCPAssistExternalTool
 from ..secret_redaction import redact_exception
+from ..trusted_context import MAX_TRUSTED_CALL_TIMEOUT
 from .schema_utils import SchemaValidationError, validate_and_normalize_json_value
 
 _LOGGER = logging.getLogger(__name__)
@@ -305,6 +306,12 @@ class ExternalCustomToolLoader:
         )):
             raise ValueError("manifest api contains an unsupported API or version")
 
+        timeout = raw_manifest.get("trusted_call_timeout_seconds")
+        if "trusted_call_timeout_seconds" in raw_manifest and (
+            type(timeout) is not int or not 1 <= timeout <= MAX_TRUSTED_CALL_TIMEOUT
+        ):
+            raise ValueError(f"trusted_call_timeout_seconds must be an integer from 1 to {MAX_TRUSTED_CALL_TIMEOUT}")
+
         raw_replaced = raw_manifest.get("replaces_assist_tools", [])
         if not isinstance(raw_replaced, list) or any(
             not isinstance(item, str) or not _ASSIST_TOOL_NAME_PATTERN.fullmatch(item)
@@ -327,6 +334,7 @@ class ExternalCustomToolLoader:
             entrypoint=entrypoint,
             capabilities=capabilities,
             api=tuple(sorted(api.items())),
+            trusted_call_timeout_seconds=timeout,
             prompt_append_file=prompt_append_file,
             replaces_assist_tools=tuple(dict.fromkeys(raw_replaced)),
         )

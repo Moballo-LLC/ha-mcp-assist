@@ -47,6 +47,7 @@ try:
 except ImportError:  # pragma: no cover - older Home Assistant versions
     lr = None
 
+from .trusted_context import REGISTRY_REVISION_META
 from .tools.builtin_catalog import (
     BuiltInToolToggleSpec,
     get_builtin_toggle_spec_by_package_id,
@@ -2774,6 +2775,12 @@ class MCPServer(
                 "Tool name is required.",
                 is_error=True,
             )
+
+        metadata = params.get("_meta")
+        if isinstance(metadata, dict) and REGISTRY_REVISION_META in metadata:
+            revision = metadata[REGISTRY_REVISION_META]
+            if not isinstance(revision, str) or getattr(self.tools, "registry_revision", None) != revision:
+                return self._build_text_tool_result("Tool registration changed before dispatch.", is_error=True)
 
         if not self._is_tool_enabled(tool_name):
             # A disabled tool is a tool-level error (isError result), not a

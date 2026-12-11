@@ -17,6 +17,9 @@ from .const import (
 )
 
 TRUSTED_CALL_CONTEXT_API_VERSION = 1
+DEFAULT_TRUSTED_CALL_TIMEOUT = 10
+MAX_TRUSTED_CALL_TIMEOUT = 120
+REGISTRY_REVISION_META = "mcp-assist/registry-revision"
 
 
 class ToolAccessDenied(PermissionError):
@@ -51,6 +54,7 @@ class _DispatchScope:
     dispatch_id: str
     active: bool = True
     acquired: bool = False
+    registry_revision: str | None = None
 
 
 ACTIVE_LOADER_TOOL: ContextVar[str | None] = ContextVar("mcp_assist_active_loader_tool", default=None)
@@ -64,25 +68,45 @@ REQUEST_TRUSTED_SCOPE: ContextVar[_DispatchScope | None] = ContextVar(
 )
 
 
-def new_dispatch_scope(entry, tool_name, context):
-    return _DispatchScope(entry, tool_name, context, str(uuid4()))
+def new_dispatch_scope(entry, tool_name, context, *, registry_revision=None):
+    return _DispatchScope(entry, tool_name, context, str(uuid4()), registry_revision=registry_revision)
+
+
+def _active_instance_scope(hass, instance) -> _DispatchScope | None:
+    scope = REQUEST_TRUSTED_SCOPE.get()
+    if scope is None:
+        return None
+    if (not scope.active or instance is None or ACTIVE_TRUSTED_INSTANCE.get() is not instance
+            or hass.config_entries.async_get_entry(scope.entry.entry_id) is not scope.entry):
+        raise ToolAccessDenied()
+    if scope.registry_revision is not None:
+        server = hass.data.get(DOMAIN, {}).get("shared_mcp_server")
+        loader = getattr(server, "tools", None)
+        if getattr(loader, "registry_revision", None) != scope.registry_revision:
+            raise ToolAccessDenied()
+    if scope.context is not None and not isinstance(scope.context, Context):
+        raise ToolAccessDenied()
+    return scope
+
+
+def _service_call_context(hass, instance) -> Context | None:
+    """Forward native service attribution only inside the owning live dispatch."""
+    scope = _active_instance_scope(hass, instance)
+    if scope is None:
+        return None
+    scope.acquired = True
+    return scope.context
 
 
 def _get_trusted_call_context(hass, instance) -> TrustedCallContext:
     """Return native identity only during its opted-in dispatch's lifetime."""
-    scope = REQUEST_TRUSTED_SCOPE.get()
-    if (scope is None or not scope.active or instance is None
-            or ACTIVE_TRUSTED_INSTANCE.get() is not instance):
-        raise ToolAccessDenied()
-    context = scope.context
-    if (not isinstance(context, Context) or not context.user_id
-            or hass.config_entries.async_get_entry(scope.entry.entry_id) is not scope.entry):
-        raise ToolAccessDenied()
-    result = TrustedCallContext(context.user_id, scope.entry.entry_id, scope.dispatch_id, context)
-    if not scope.active:
+    scope = _active_instance_scope(hass, instance)
+    if scope is None or scope.context is None or not scope.context.user_id:
         raise ToolAccessDenied()
     scope.acquired = True
-    return result
+    return TrustedCallContext(
+        scope.context.user_id, scope.entry.entry_id, scope.dispatch_id, scope.context
+    )
 
 
 async def async_check_profile_entity_access(

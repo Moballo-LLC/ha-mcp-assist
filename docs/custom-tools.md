@@ -582,8 +582,7 @@ Yes. Declare `get_settings_schema()` and use the shared/profile JSON settings pa
 ## Trusted call context
 
 External packages can opt in to native in-process conversation dispatch with
-`"api": {"trusted_call_context": 1}` in their manifest. Other external tools
-continue to use HTTP. The `api` object accepts only supported names and versions;
+`"api": {"trusted_call_context": 1}` in their manifest. Packages with neither native opt-in continue to use HTTP. The `api` object accepts only supported names and versions;
 `capabilities` remains descriptive. The supported `custom_tool_api` exports
 `TRUSTED_CALL_CONTEXT_API_VERSION` and `TrustedCallContext`. Use synchronous
 `self.get_trusted_call_context()` on the loaded package instance. The frozen result
@@ -593,13 +592,49 @@ identifies each dispatch, independent of provider call IDs. JSON arguments and
 metadata cannot assert this identity. Voice and satellite requests must have a
 native HA user; no administrator identity is inferred.
 
+A package can also opt into native dispatch by setting the top-level manifest field
+`trusted_call_timeout_seconds` to an integer from 1 to 120. This deadline covers work awaited by the package during native dispatch. Detached jobs
+and requests already accepted by a service can continue after it expires. The original API opt-in keeps its 10-second deadline
+when this field is absent. Either opt-in binds the native package instance and supports both context getters.
+Older loaders ignore the optional timeout field. Packages requiring authenticated
+identity across loader versions must also declare the trusted context API and
+call `get_trusted_call_context()` before acting.
+
+For ordinary service calls, pass `context=self.get_service_call_context()` to
+`hass.services.async_call`. This forwards the original Home Assistant context,
+including one from an anonymous conversation. An invocation with no native dispatch
+has no caller attribution and returns `None`. Use the trusted identity and live
+permission checks for actions that require an authenticated caller.
+
+For packages that also support older installations where service attribution is
+optional, check for the method before forwarding the context:
+
+```python
+get_context = getattr(self, "get_service_call_context", None)
+context = get_context() if get_context is not None else None
+await self.hass.services.async_call(domain, service, data, blocking=True, context=context)
+```
+
+If caller attribution is required, require an integration version that implements
+the getter and fail the call when attribution is unavailable. Let access-denied
+errors propagate. They indicate that the current dispatch cannot supply the
+requested context.
+
 The context is available only during the active dispatch. Child tasks inherit
 its scope but it is revoked when the dispatch returns, is cancelled, or times
 out. Calling another tool through `call_mcp_tool` does not delegate identity;
 packages must explicitly design any delegation they need. The loader also clears
 identity on nested or mismatched tool dispatch. External packages are trusted
 Python code; this boundary is not a sandbox against code that accesses internals.
-A timeout after identity was acquired can return `tool_result_uncertain` with `dispatch_id`.
+A timeout before the package acquires context returns a plain error. After
+context acquisition, a declared read-only tool returns `tool_read_timed_out`.
+Write-capable and mixed tools return `tool_result_uncertain` and a dispatch
+ID because a service may already have accepted the request. Use the read-only
+annotation only for tools whose operations are all reads.
+
+A package reload invalidates pending dispatches against the previous registry.
+A detached worker that needs attribution must capture it during the active
+call. Recheck permissions for identified callers before deferred operations.
 This indicates an unknown result, not persistence or recovery. Use an inner
 deadline if a package needs time to record its own outcome before the outer
 dispatch deadline. Consumers own durable retry mapping and reconciliation.

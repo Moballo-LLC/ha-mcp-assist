@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ..custom_tool_api import MCPAssistExternalTool
 from ..secret_redaction import redact_exception, redact_secret_text
@@ -33,7 +35,7 @@ from .external_loader import (
 from .schema_utils import SchemaValidationError, validate_and_normalize_json_value
 
 from ..request_context import REQUEST_HA_CONTEXT
-from ..trusted_context import ACTIVE_LOADER_TOOL, ACTIVE_TRUSTED_INSTANCE, REQUEST_TRUSTED_SCOPE
+from ..trusted_context import ACTIVE_LOADER_TOOL, ACTIVE_TRUSTED_INSTANCE, DEFAULT_TRUSTED_CALL_TIMEOUT, REQUEST_TRUSTED_SCOPE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +78,9 @@ class CustomToolsLoader:
         self._external_prompt_instructions = ""
         self._tool_registry: dict[str, _RegisteredTool] = {}
         self._tool_definitions_cache: list[dict[str, Any]] = []
+        self._lifecycle_lock = asyncio.Lock()
+        self._accepting_calls = True
+        self._registry_revision = uuid4().hex
         self._tool_registry_ready = False
         self._cache_signature: tuple[Any, ...] = ((), "", "")
         # Captured only after a complete load so a reload never briefly drops it.
@@ -83,11 +88,19 @@ class CustomToolsLoader:
 
     async def initialize(self):
         """Initialize built-in bundles and optional external tool packages."""
-        await self._load_builtin_toggle_specs()
-        await self._initialize_builtin_tools()
-        await self._initialize_external_tools()
-        self._refresh_tool_registry()
-        self._capture_assist_tool_replacements()
+        async with self._lifecycle_lock:
+            self._accepting_calls = False
+            await self._load_builtin_toggle_specs()
+            await self._initialize_builtin_tools()
+            await self._initialize_external_tools()
+            self._refresh_tool_registry()
+            self._capture_assist_tool_replacements()
+            self._accepting_calls = True
+
+    @property
+    def registry_revision(self) -> str | None:
+        """Identify this loaded registry, or report that its packages are retiring."""
+        return self._registry_revision if self._accepting_calls else None
 
     async def _load_builtin_toggle_specs(self) -> None:
         """Load built-in package toggle metadata from the package manifests."""
@@ -169,8 +182,10 @@ class CustomToolsLoader:
 
     async def shutdown(self) -> None:
         """Shut down any loaded tool packages cleanly."""
-        await self._shutdown_builtin_tools()
-        await self._shutdown_external_tools()
+        async with self._lifecycle_lock:
+            self._accepting_calls = False
+            await self._shutdown_builtin_tools()
+            await self._shutdown_external_tools()
 
     async def _shutdown_builtin_tools(self) -> None:
         """Shut down the currently loaded built-in tool packages."""
@@ -271,6 +286,8 @@ class CustomToolsLoader:
         context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Handle a custom tool call without implicitly delegating native identity."""
+        if not self._accepting_calls:
+            return self._build_error_result("Tool packages are reloading.")
         scope = REQUEST_TRUSTED_SCOPE.get()
         nested = ACTIVE_LOADER_TOOL.get() is not None
         scope_token = None
@@ -332,13 +349,13 @@ class CustomToolsLoader:
 
     def external_tools_ready(self) -> bool:
         """Return whether the loaded tool registry is ready for access checks."""
-        return self._tool_registry_ready
+        return self._accepting_calls and self._tool_registry_ready
 
     def is_external_package_enabled(self, package_id: str) -> bool | None:
         """Return whether an external package is currently loaded."""
         if not self.external_tools_enabled():
             return False
-        if not self._tool_registry_ready:
+        if not self.external_tools_ready():
             return None
         return any(
             entry.is_external and entry.loaded_tool_package is not None
@@ -348,10 +365,19 @@ class CustomToolsLoader:
 
     def requires_trusted_call_context(self, tool_name: str) -> bool:
         """Return whether a loaded external tool opts into trusted dispatch."""
+        return self.trusted_call_timeout(tool_name) is not None
+
+    def trusted_call_timeout(self, tool_name: str) -> int | None:
+        """Read the native dispatch deadline from the loaded external package."""
         entry = self._tool_registry.get(tool_name)
-        package = entry.loaded_tool_package if entry is not None else None
-        return bool(entry and entry.is_external and package is not None
-                    and ("trusted_call_context", 1) in package.manifest.api)
+        if entry is None or not entry.is_external or entry.loaded_tool_package is None:
+            return None
+        manifest = entry.loaded_tool_package.manifest
+        if manifest.trusted_call_timeout_seconds is not None:
+            return manifest.trusted_call_timeout_seconds
+        if ("trusted_call_context", 1) in manifest.api:
+            return DEFAULT_TRUSTED_CALL_TIMEOUT
+        return None
 
     def _capture_assist_tool_replacements(self) -> None:
         """Record which native Assist tools the loaded packages replace."""
@@ -449,11 +475,7 @@ class CustomToolsLoader:
 
     async def reload_tool_packages(self) -> dict[str, Any]:
         """Reload built-in and external manifest-based tool packages."""
-        await self._load_builtin_toggle_specs()
-        await self._initialize_builtin_tools()
-        await self._initialize_external_tools()
-        self._refresh_tool_registry()
-        self._capture_assist_tool_replacements()
+        await self.initialize()
         return self.get_package_diagnostics()
 
     async def validate_external_tool_packages(self) -> dict[str, Any]:
@@ -687,6 +709,7 @@ class CustomToolsLoader:
                 )
                 ordered_definitions.append(tool_definition)
 
+        self._registry_revision = uuid4().hex
         self._tool_registry = registry
         self._tool_definitions_cache = ordered_definitions
         self._tool_registry_ready = True
@@ -762,6 +785,9 @@ class CustomToolsLoader:
                 type(err).__name__,
             )
             return self._build_error_result(safe_error)
+
+        if not self._accepting_calls or self._tool_registry.get(tool_name) is not registry_entry:
+            return self._build_error_result("Tool registration changed while loading its settings.")
 
         call_context.update(
             {

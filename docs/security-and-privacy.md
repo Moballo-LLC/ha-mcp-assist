@@ -353,3 +353,12 @@ lengths, and cached tool counts/sizes. They omit private connection details,
 profile/model names, prompts, entities, and conversations. See
 [Debugging](debugging.md#download-support-diagnostics) for the download and its
 evidence limits.
+
+
+### Native context for custom-tool service calls
+
+A package that opts into native conversation dispatch can pass the original Home
+Assistant context to services for attribution. An anonymous conversation retains
+its anonymous context. An external MCP request has no native service context.
+Packages requiring a user identity should call `get_trusted_call_context()`
+and perform the applicable permission checks. See [custom tools](custom-tools.md).
