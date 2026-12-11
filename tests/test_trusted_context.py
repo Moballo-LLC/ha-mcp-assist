@@ -166,14 +166,15 @@ async def test_agent_revokes_inherited_scope(hass, profile_entry_factory, monkey
 
 
 @pytest.mark.asyncio
-async def test_real_external_loader_registry_and_nested_scope(hass, tmp_path, authority, monkeypatch):
+@pytest.mark.parametrize("opt_in,expected", [({"api": {"trusted_call_context": 1}}, 10), ({"trusted_call_timeout_seconds": 45}, 45)])
+async def test_real_external_loader_registry_and_nested_scope(hass, tmp_path, authority, monkeypatch, opt_in, expected):
     from custom_components.mcp_assist.tools import CustomToolsLoader
     from tests.test_custom_tools_loader import _write_external_tool_package
 
     package_dir = _write_external_tool_package(tmp_path, tool_id="example")
     manifest_path = package_dir / "mcp_tool.json"
     manifest = json.loads(manifest_path.read_text())
-    manifest["api"] = {"trusted_call_context": 1}
+    manifest.update(opt_in)
     manifest_path.write_text(json.dumps(manifest))
     external = ExternalCustomToolLoader(hass, tools_root=package_dir.parent,
                                         settings_root=tmp_path / "settings")
@@ -184,7 +185,7 @@ async def test_real_external_loader_registry_and_nested_scope(hass, tmp_path, au
     loader.external_tools = packages
     monkeypatch.setattr(loader, "_external_custom_tools_enabled", lambda: True)
     loader._refresh_tool_registry()
-    assert loader.trusted_call_timeout("example_status") == 10
+    assert loader.trusted_call_timeout("example_status") == expected
     assert loader.requires_trusted_call_context("example_status")
     assert not loader.requires_trusted_call_context("unknown")
     registry_entry = loader._tool_registry["example_status"]
@@ -295,6 +296,28 @@ async def test_timeout_without_native_identity_has_no_dispatch_id(hass, profile_
     result = await agent._call_mcp_tool("example", {}, SimpleNamespace(context=Context()))
     assert "dispatch_id" not in json.dumps(result)
     assert "tool_result_uncertain" not in json.dumps(result)
+
+
+async def test_read_timeout_after_attribution_is_reported_as_a_read(hass, profile_entry_factory, monkeypatch):
+    from custom_components.mcp_assist.agent import MCPAssistConversationEntity
+
+    agent = MCPAssistConversationEntity(hass, profile_entry_factory())
+    loader = SimpleNamespace(trusted_call_timeout=lambda _: 20, get_tool_definition=lambda _: {
+        "name": "example_read", "annotations": {"readOnlyHint": True},
+    })
+    monkeypatch.setattr(agent, "_get_shared_tools_loader", lambda: loader)
+    monkeypatch.setattr(agent, "_is_tool_configured_for_profile", lambda _: True)
+    monkeypatch.setattr(agent, "_build_mcp_tool_call_context", AsyncMock(return_value={}))
+    context = Context()
+
+    async def handle(_):
+        assert api._service_call_context(hass, _TEST_INSTANCE) is context
+        raise TimeoutError()
+
+    hass.data.setdefault(DOMAIN, {})["shared_mcp_server"] = SimpleNamespace(handle_tool_call=handle)
+    result = await agent._call_mcp_tool("example_read", {}, SimpleNamespace(context=context))
+    assert result["isError"]
+    assert json.loads(result["content"][0]["text"]) == {"error": "tool_read_timed_out"}
 
 
 @pytest.mark.asyncio

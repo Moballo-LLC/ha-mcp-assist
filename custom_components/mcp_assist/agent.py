@@ -3688,6 +3688,7 @@ class MCPAssistConversationEntity(ConversationEntity):
                     )
                     token = REQUEST_HA_CONTEXT.set(bridge_scope)
                     scope = new_dispatch_scope(self.entry, tool_name, context) if trusted else None
+                    read_only = trusted and self._get_tool_effect(tool_name) is ToolEffect.READ_ONLY
                     scope_token = REQUEST_TRUSTED_SCOPE.set(scope)
                     try:
                         try:
@@ -3696,9 +3697,10 @@ class MCPAssistConversationEntity(ConversationEntity):
                         except TimeoutError:
                             if scope is None or not scope.acquired:
                                 raise
-                            return {"isError": True, "content": [{"type": "text", "text": json.dumps({
+                            error = {"error": "tool_read_timed_out"} if read_only else {
                                 "error": "tool_result_uncertain", "dispatch_id": scope.dispatch_id,
-                            })}]}
+                            }
+                            return {"isError": True, "content": [{"type": "text", "text": json.dumps(error)}]}
                         return redact_secrets(self._normalize_mcp_tool_response(result))
                     finally:
                         if scope is not None:
