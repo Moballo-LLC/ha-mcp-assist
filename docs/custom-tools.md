@@ -626,9 +626,15 @@ out. Calling another tool through `call_mcp_tool` does not delegate identity;
 packages must explicitly design any delegation they need. The loader also clears
 identity on nested or mismatched tool dispatch. External packages are trusted
 Python code; this boundary is not a sandbox against code that accesses internals.
-A native read-only tool that times out after acquiring context returns
-`tool_read_timed_out`. Write-capable and mixed tools return `tool_result_uncertain`
-and a dispatch ID because their service calls may already have taken effect.
+A timeout before the package acquires context returns a plain error. After
+context acquisition, a declared read-only tool returns `tool_read_timed_out`.
+Write-capable and mixed tools return `tool_result_uncertain` and a dispatch
+ID because a service may already have accepted the request. Use the read-only
+annotation only for tools whose operations are all reads.
+
+A package reload invalidates pending dispatches against the previous registry.
+A detached worker that needs attribution must capture it during the active
+call. Recheck permissions for identified callers before deferred operations.
 This indicates an unknown result, not persistence or recovery. Use an inner
 deadline if a package needs time to record its own outcome before the outer
 dispatch deadline. Consumers own durable retry mapping and reconciliation.

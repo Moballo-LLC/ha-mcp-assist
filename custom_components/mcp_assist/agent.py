@@ -60,7 +60,7 @@ from .tool_schema import (
     tool_definition_name,
 )
 from .tool_effects import ToolEffect, get_tool_effect
-from .trusted_context import DEFAULT_TRUSTED_CALL_TIMEOUT, REQUEST_TRUSTED_SCOPE, new_dispatch_scope
+from .trusted_context import DEFAULT_TRUSTED_CALL_TIMEOUT, REGISTRY_REVISION_META, REQUEST_TRUSTED_SCOPE, new_dispatch_scope
 from .llm_providers import (
     LLMProvider,
     ProviderSettings,
@@ -3649,6 +3649,15 @@ class MCPAssistConversationEntity(ConversationEntity):
                 ],
             }
 
+        loader = self._get_shared_tools_loader()
+        registered = getattr(loader, "registry_revision", "")
+        if registered is None:
+            return {"isError": True, "content": [{"type": "text", "text": "Tool packages are reloading."}]}
+        revision = registered if isinstance(registered, str) and registered else None
+        get_deadline = getattr(loader, "trusted_call_timeout", None)
+        deadline = get_deadline(tool_name) if callable(get_deadline) else None
+        trusted = type(deadline) is int
+
         profile_server = None
         profile_token = None
         try:
@@ -3673,10 +3682,12 @@ class MCPAssistConversationEntity(ConversationEntity):
                 },
                 "id": request_id,
             }
-            loader = self._get_shared_tools_loader()
-            get_deadline = getattr(loader, "trusted_call_timeout", None)
-            deadline = get_deadline(tool_name) if callable(get_deadline) else None
-            trusted = type(deadline) is int
+            if revision is not None:
+                current_loader = self._get_shared_tools_loader()
+                if current_loader is not loader or current_loader.registry_revision != revision:
+                    return {"isError": True, "content": [{"type": "text", "text": "Tool registration changed before dispatch."}]}
+                # Carries freshness only. HTTP callers cannot use this to acquire native identity.
+                payload["params"]["_meta"] = {REGISTRY_REVISION_META: revision}
             tool_family = get_optional_tool_family(tool_name)
             if trusted or tool_family in _IN_PROCESS_BRIDGE_FAMILIES:
                 server = self.hass.data.get(DOMAIN, {}).get("shared_mcp_server")
@@ -3687,8 +3698,9 @@ class MCPAssistConversationEntity(ConversationEntity):
                         if not trusted and isinstance(context, Context) else None
                     )
                     token = REQUEST_HA_CONTEXT.set(bridge_scope)
-                    scope = new_dispatch_scope(self.entry, tool_name, context) if trusted else None
-                    read_only = trusted and self._get_tool_effect(tool_name) is ToolEffect.READ_ONLY
+                    scope = new_dispatch_scope(
+                        self.entry, tool_name, context, registry_revision=revision,
+                    ) if trusted else None
                     scope_token = REQUEST_TRUSTED_SCOPE.set(scope)
                     try:
                         try:
@@ -3697,7 +3709,7 @@ class MCPAssistConversationEntity(ConversationEntity):
                         except TimeoutError:
                             if scope is None or not scope.acquired:
                                 raise
-                            error = {"error": "tool_read_timed_out"} if read_only else {
+                            error = {"error": "tool_read_timed_out"} if effect is ToolEffect.READ_ONLY else {
                                 "error": "tool_result_uncertain", "dispatch_id": scope.dispatch_id,
                             }
                             return {"isError": True, "content": [{"type": "text", "text": json.dumps(error)}]}

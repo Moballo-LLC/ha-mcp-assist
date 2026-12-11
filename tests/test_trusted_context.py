@@ -310,9 +310,12 @@ async def test_read_timeout_after_attribution_is_reported_as_a_read(hass, profil
     monkeypatch.setattr(agent, "_build_mcp_tool_call_context", AsyncMock(return_value={}))
     context = Context()
 
+    real_timeout = asyncio.timeout
+    monkeypatch.setattr(asyncio, "timeout", lambda _: real_timeout(0.01))
+
     async def handle(_):
         assert api._service_call_context(hass, _TEST_INSTANCE) is context
-        raise TimeoutError()
+        await asyncio.Event().wait()
 
     hass.data.setdefault(DOMAIN, {})["shared_mcp_server"] = SimpleNamespace(handle_tool_call=handle)
     result = await agent._call_mcp_tool("example_read", {}, SimpleNamespace(context=context))
@@ -571,3 +574,113 @@ def test_forward_original_service_context_only_in_bound_scope(hass, authority, u
             api._service_call_context(hass, _TEST_INSTANCE)
     finally:
         api.REQUEST_TRUSTED_SCOPE.reset(token)
+
+
+async def test_registration_changed_while_building_metadata_rejects_pending_call(
+    hass, profile_entry_factory, monkeypatch,
+):
+    from custom_components.mcp_assist.agent import MCPAssistConversationEntity
+
+    agent = MCPAssistConversationEntity(hass, profile_entry_factory())
+    loader = SimpleNamespace(registry_revision="original", trusted_call_timeout=lambda _: 10,
+                             get_tool_definition=lambda _: {"annotations": {"readOnlyHint": True}})
+    handler = AsyncMock()
+    hass.data.setdefault(DOMAIN, {})["shared_mcp_server"] = SimpleNamespace(tools=loader, handle_tool_call=handler)
+    monkeypatch.setattr(agent, "_is_tool_configured_for_profile", lambda _: True)
+
+    async def metadata(_):
+        loader.registry_revision = "replacement"
+        return {}
+
+    monkeypatch.setattr(agent, "_build_mcp_tool_call_context", metadata)
+    result = await agent._call_mcp_tool("example_status", {})
+    assert result["isError"]
+    assert "registration changed" in result["content"][0]["text"]
+    handler.assert_not_awaited()
+
+
+async def test_settings_reload_rejects_retired_package(hass, tmp_path, monkeypatch):
+    from custom_components.mcp_assist.tools import CustomToolsLoader
+    from tests.test_custom_tools_loader import _write_external_tool_package
+
+    directory = _write_external_tool_package(tmp_path, tool_id="example")
+    external = ExternalCustomToolLoader(hass, tools_root=directory.parent, settings_root=tmp_path / "settings")
+    packages = await external.load()
+    loader = CustomToolsLoader(hass)
+    loader.external_tools = packages
+    loader._external_loader = external
+    loader._refresh_tool_registry()
+    handler = AsyncMock()
+    monkeypatch.setattr(packages[0].instance, "handle_call", handler)
+    load_settings = external.load_profile_settings
+
+    async def reload_settings(*args):
+        settings = await load_settings(*args)
+        loader._refresh_tool_registry()
+        return settings
+
+    monkeypatch.setattr(external, "load_profile_settings", reload_settings)
+    result = await loader.handle_tool_call("example_status", {})
+    assert result["isError"]
+    assert "registration changed" in result["content"][0]["text"]
+    handler.assert_not_awaited()
+    await packages[0].instance.async_shutdown()
+
+
+async def test_server_rejects_stale_request_revision(hass, profile_entry_factory):
+    from custom_components.mcp_assist.mcp_server import MCPServer
+
+    server = MCPServer(hass, 8099, profile_entry_factory())
+    server.tools = SimpleNamespace(registry_revision="current", handle_tool_call=AsyncMock())
+    result = await server.handle_tool_call({"name": "example_status", "arguments": {},
+                                            "_meta": {api.REGISTRY_REVISION_META: "old"}})
+    assert result["isError"]
+    server.tools.handle_tool_call.assert_not_awaited()
+
+
+def test_native_scope_expires_when_loader_is_replaced(hass, authority):
+    entry, _, loader = authority
+    loader.registry_revision = "first"
+    scope = api.new_dispatch_scope(entry, "example", Context(user_id="user"), registry_revision="first")
+    token = api.REQUEST_TRUSTED_SCOPE.set(scope)
+    try:
+        assert api._get_trusted_call_context(hass, _TEST_INSTANCE).user_id == "user"
+        loader.registry_revision = "replacement"
+        with pytest.raises(api.ToolAccessDenied):
+            api._service_call_context(hass, _TEST_INSTANCE)
+    finally:
+        api.REQUEST_TRUSTED_SCOPE.reset(token)
+
+
+async def test_registry_unavailable_during_reload_and_after_shutdown(hass, monkeypatch):
+    from custom_components.mcp_assist.tools import CustomToolsLoader
+
+    loader = CustomToolsLoader(hass)
+    loader._refresh_tool_registry()
+    original_revision = loader.registry_revision
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause_load():
+        started.set()
+        await resume.wait()
+
+    monkeypatch.setattr(loader, "_load_builtin_toggle_specs", pause_load)
+    monkeypatch.setattr(loader, "_initialize_builtin_tools", AsyncMock())
+    monkeypatch.setattr(loader, "_initialize_external_tools", AsyncMock())
+    monkeypatch.setattr(loader, "external_tools_enabled", lambda: True)
+    reload_task = asyncio.create_task(loader.reload_tool_packages())
+    try:
+        await started.wait()
+        assert loader.registry_revision is None
+        assert not loader.external_tools_ready()
+        assert loader.is_external_package_enabled("example") is None
+        assert (await loader.handle_tool_call("example", {}))["isError"]
+    finally:
+        resume.set()
+        await reload_task
+    assert loader.external_tools_ready()
+    assert loader.registry_revision and loader.registry_revision != original_revision
+    await loader.shutdown()
+    assert loader.registry_revision is None
+    assert not loader.external_tools_ready()
