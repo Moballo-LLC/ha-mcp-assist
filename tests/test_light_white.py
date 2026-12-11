@@ -6,7 +6,14 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.components.light import DATA_COMPONENT, ColorMode, LightEntity
+from homeassistant.components.light import (
+    DATA_COMPONENT,
+    DATA_PROFILES,
+    ColorMode,
+    LightEntity,
+    Profile,
+    Profiles,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -29,9 +36,7 @@ DIMMER = "light.dimmer"
 
 def _set_lights(hass) -> None:
     hass.states.async_set(CT_LAMP, "off", {"supported_color_modes": ["color_temp"]})
-    hass.states.async_set(
-        WHITE_MODE_STRIP, "off", {"supported_color_modes": ["hs", "white"]}
-    )
+    hass.states.async_set(WHITE_MODE_STRIP, "off", {"supported_color_modes": ["hs", "white"]})
     hass.states.async_set(TUYA_STRIP, "off", {"supported_color_modes": ["xy"]})
     hass.states.async_set(RGB_BULB, "off", {"supported_color_modes": ["rgb"]})
     hass.states.async_set(RGBWW_BULB, "off", {"supported_color_modes": ["rgbww"]})
@@ -85,8 +90,17 @@ def test_requested_white_kelvin(data: dict[str, Any], expected: int | None) -> N
     assert requested_white_kelvin(data) == expected
 
 
+def _set_strip_profiles(hass):
+    profiles = Profiles(hass)
+    for kelvin, xy in [(2700, (0.496, 0.383)), (6500, (0.323, 0.329))]:
+        name = f"{TUYA_STRIP}.{kelvin}k"
+        profiles.data[name] = Profile(name, *xy, None)
+    hass.data[DATA_PROFILES] = profiles
+
+
 async def test_plan_uses_each_lights_real_white(hass) -> None:
     _register_tuya_strip(hass)
+    _set_strip_profiles(hass)
     _set_lights(hass)
 
     plan = plan_white_light_request(
@@ -101,15 +115,20 @@ async def test_plan_uses_each_lights_real_white(hass) -> None:
     assert groups == {
         (CT_LAMP, RGB_BULB, RGBWW_BULB): {"brightness_pct": 80, "color_temp_kelvin": 2700},
         (WHITE_MODE_STRIP,): {"brightness_pct": 80, "white": 255},
-        (TUYA_STRIP,): {"brightness_pct": 80, "xy_color": [0.323, 0.329]},
+        (TUYA_STRIP,): {"brightness_pct": 80, "xy_color": [0.496, 0.383]},
         (DIMMER,): {"brightness_pct": 80},
     }
     assert plan.approximated == [RGB_BULB]
 
 
-async def test_plan_keeps_cool_white_off_a_warm_only_white_channel(hass) -> None:
+async def test_plan_uses_exact_daylight_point_and_never_interpolates(hass) -> None:
     _register_tuya_strip(hass)
+    _set_strip_profiles(hass)
     _set_lights(hass)
+
+    daylight = plan_white_light_request(hass, TUYA_STRIP, {"color_name": "daylight"})
+    assert daylight.groups == [([TUYA_STRIP], {"xy_color": [0.323, 0.329]})]
+    assert daylight.approximated == []
 
     plan = plan_white_light_request(hass, [TUYA_STRIP], {"color_temp_kelvin": 5000})
 
@@ -134,14 +153,13 @@ async def test_perform_action_sends_per_light_white(
     """Warm white through perform_action reaches each light's real white."""
     system_entry_factory()
     _register_tuya_strip(hass)
+    _set_strip_profiles(hass)
     _set_lights(hass)
     hass.states.async_set(
         RGB_BULB, "off", {"supported_color_modes": ["rgb"], "friendly_name": "Patio Bulb"}
     )
     server = MCPServer(hass, 8099, profile_entry_factory())
-    server.resolve_target = AsyncMock(
-        return_value={"entity_id": [CT_LAMP, TUYA_STRIP, RGB_BULB]}
-    )
+    server.resolve_target = AsyncMock(return_value={"entity_id": [CT_LAMP, TUYA_STRIP, RGB_BULB]})
     calls: list[dict[str, Any]] = []
 
     async def turn_on_service(call) -> None:
@@ -160,7 +178,7 @@ async def test_perform_action_sends_per_light_white(
 
     assert calls == [
         {"entity_id": [CT_LAMP, RGB_BULB], "brightness_pct": 100, "color_temp_kelvin": 2700},
-        {"entity_id": [TUYA_STRIP], "brightness_pct": 100, "xy_color": [0.323, 0.329]},
+        {"entity_id": [TUYA_STRIP], "brightness_pct": 100, "xy_color": [0.496, 0.383]},
     ]
     text = result["content"][0]["text"]
     assert text.startswith("✅ Successfully executed light.turn_on")
@@ -173,6 +191,7 @@ async def test_perform_action_leaves_other_colors_unchanged(
 ) -> None:
     system_entry_factory()
     _register_tuya_strip(hass)
+    _set_strip_profiles(hass)
     _set_lights(hass)
     server = MCPServer(hass, 8099, profile_entry_factory())
     server.resolve_target = AsyncMock(return_value={"entity_id": [TUYA_STRIP]})
@@ -215,8 +234,8 @@ async def test_plan_limits_kelvin_per_target_and_deduplicates(hass) -> None:
     assert cool.groups == [([CT_LAMP], {"color_temp_kelvin": 5000})]
 
 
-async def test_tuya_model_on_other_mqtt_device_keeps_kelvin(hass) -> None:
-    _register_tuya_strip(hass, identifier="other_test_device")
+async def test_unconfigured_strip_uses_kelvin_even_when_model_matches(hass) -> None:
+    _register_tuya_strip(hass)
     _set_lights(hass)
     plan = plan_white_light_request(hass, TUYA_STRIP, {"color_name": "white"})
     assert plan.groups == [([TUYA_STRIP], {"color_temp_kelvin": 2700})]

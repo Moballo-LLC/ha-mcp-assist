@@ -7,8 +7,7 @@ module turns a white request into the data each light needs:
 
 * a light with ``color_temp`` mode receives the requested Kelvin;
 * a light with Home Assistant's ``white`` mode uses that dedicated channel;
-* a known device whose white LEDs are reachable only through one exact color
-  receives that trigger color, when its fixed white suits the request;
+* an XY light with a matching local white preset receives its exact coordinates;
 * other color lights keep Home Assistant's Kelvin approximation;
 * brightness and on/off lights simply turn on, since white is their only color.
 """
@@ -19,9 +18,8 @@ from dataclasses import dataclass, field
 import re
 from typing import Any, Iterable
 
+from homeassistant.components import light
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import entity_registry as er
 
 WARM_WHITE_KELVIN = 2700
 NEUTRAL_WHITE_KELVIN = 4000
@@ -56,22 +54,6 @@ _COLOR_KEYS = frozenset(
 _COLOR_MODES = frozenset({"hs", "xy", "rgb", "rgbw", "rgbww"})
 
 
-@dataclass(frozen=True)
-class XYWhiteChannelDevice:
-    """A device whose white LEDs turn on only for one exact xy color."""
-
-    xy_color: tuple[float, float]
-    max_kelvin: int
-
-
-# Zigbee2MQTT's TS0504B converter switches to the white LEDs (tuyaRgbMode
-# enable=0) only for Home Assistant's white-picker xy. Its white LEDs are warm
-# (the converter's color temperature range is 454-500 mireds).
-XY_WHITE_CHANNEL_DEVICES: dict[tuple[str, str], XYWhiteChannelDevice] = {
-    ("tuya", "ts0504b"): XYWhiteChannelDevice(xy_color=(0.323, 0.329), max_kelvin=3500),
-}
-
-
 @dataclass
 class WhiteLightPlan:
     """Grouped service calls for a white request."""
@@ -101,24 +83,13 @@ def requested_white_kelvin(data: dict[str, Any]) -> int | None:
     return None
 
 
-def _xy_white_channel_device(
-    hass: HomeAssistant, entity_id: str
-) -> XYWhiteChannelDevice | None:
-    entry = er.async_get(hass).async_get(entity_id)
-    if entry is None or entry.platform != "mqtt" or not entry.device_id:
-        return None
-    device = dr.async_get(hass).async_get(entry.device_id)
-    if device is None or not any(
-        domain == "mqtt" and identifier.startswith("zigbee2mqtt_")
-        for domain, identifier in device.identifiers
-    ):
-        return None
-    manufacturer = _normalize_name(device.manufacturer)
-    for model in (getattr(device, "model_id", None), device.model):
-        match = XY_WHITE_CHANNEL_DEVICES.get((manufacturer, str(model or "").lower()))
-        if match is not None:
-            return match
-    return None
+def _white_preset_xy(hass: HomeAssistant, entity_id: str, kelvin: int) -> list[float] | None:
+    """Read the original XY point from the loaded HA profile, avoiding HS round trips."""
+    profiles = hass.data.get(getattr(light, "DATA_PROFILES", "light_profiles"))
+    profile = getattr(profiles, "data", {}).get(f"{entity_id}.{kelvin}k")
+    x = getattr(profile, "color_x", None)
+    y = getattr(profile, "color_y", None)
+    return [x, y] if x is not None and y is not None else None
 
 
 def _white_data_for_light(
@@ -128,6 +99,8 @@ def _white_data_for_light(
     state = hass.states.get(entity_id)
     attrs = state.attributes if state else {}
     modes = attrs.get("supported_color_modes") or ()
+    if "xy" in modes and (xy := _white_preset_xy(hass, entity_id, kelvin)) is not None:
+        return {"xy_color": xy}, False
     if not modes:
         return {"color_temp_kelvin": kelvin}, False
     if "color_temp" in modes or ("rgbww" in modes and "white" not in modes):
@@ -139,10 +112,6 @@ def _white_data_for_light(
         # HA resolves True to the light's brightness, which may be zero or
         # missing when off. Explicit brightness and profiles still take precedence.
         return {"white": True if attrs.get("brightness") else 255}, False
-    if "xy" in modes:
-        device = _xy_white_channel_device(hass, entity_id)
-        if device is not None and kelvin <= device.max_kelvin:
-            return {"xy_color": list(device.xy_color)}, False
     if _COLOR_MODES.intersection(modes):
         return {"color_temp_kelvin": kelvin}, True
     return {}, False
@@ -156,9 +125,7 @@ def plan_white_light_request(
     if kelvin is None:
         return None
     base = {
-        key: value
-        for key, value in data.items()
-        if key not in ("color_temp_kelvin", "color_name")
+        key: value for key, value in data.items() if key not in ("color_temp_kelvin", "color_name")
     }
     plan = WhiteLightPlan(kelvin=kelvin)
     grouped: dict[tuple, tuple[list[str], dict[str, Any]]] = {}
