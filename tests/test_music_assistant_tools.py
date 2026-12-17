@@ -1275,3 +1275,29 @@ async def test_transfer_lets_an_admin_omit_the_source(hass, monkeypatch):
 
     assert not result["isError"]
     assert calls == [{"entity_id": "media_player.kitchen"}]
+
+
+async def test_play_reports_both_scopes_when_lookup_is_shared(hass, monkeypatch):
+    """Home Assistant 2026.8 to 2026.10 plays as the user but looks names up shared."""
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+
+    async def resolve(media_id, media_type, player_ids, args):
+        return "library://track/7"
+
+    async def play(call):
+        return None
+
+    monkeypatch.setattr(tool, "_resolve_playback_media", resolve)
+    hass.services.async_register("music_assistant", "play_media", play)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 9)
+    with _as_user("user-a", "play_music_assistant"):
+        result = await tool.handle_call(
+            "play_music_assistant", {"media_type": "track", "media_id": "My Song"}
+        )
+
+    assert not result["isError"]
+    assert result["user_scope"]["scope"] == "user_or_shared"
+    assert result["user_scope"]["lookup_scope"] == "shared"
+    assert result["user_scope"]["lookup_reason"] == "home_assistant_unsupported"

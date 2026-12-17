@@ -910,8 +910,22 @@ class MusicAssistantTool:
         user_scope = self._service_user_scope("play_media")
         lookup_scope = self._service_user_scope("search")
         names_resolved = normalized_media_id != requested_media_id
-        if names_resolved and lookup_scope["scope"] == USER_SCOPE_SHARED:
-            user_scope = lookup_scope
+        if (
+            names_resolved
+            and lookup_scope["scope"] == USER_SCOPE_SHARED
+            and user_scope["scope"] != USER_SCOPE_SHARED
+        ):
+            # Home Assistant 2026.8 to 2026.10 starts playback as the user but
+            # looks names up with the shared account, so report both.
+            user_scope = {
+                **user_scope,
+                "lookup_scope": lookup_scope["scope"],
+                "lookup_reason": lookup_scope["reason"],
+                "detail": (
+                    f"playback used the {user_scope['detail']} "
+                    f"The name lookup used the {lookup_scope['detail']}"
+                ),
+            }
         return self._with_user_scope(
             self._text_result("\n".join(text_parts), is_error=shuffle_error is not None),
             user_scope,
