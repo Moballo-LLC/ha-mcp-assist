@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import importlib
 from datetime import date, datetime, time
 from difflib import SequenceMatcher
 import json
@@ -55,6 +56,9 @@ CALLER_SCOPED_SERVICE_MIN_HA = {
     "search": (2026, 11),
     "search_media": (2026, 11),
 }
+MUSIC_ASSISTANT_SCHEMAS_MODULE = ".".join(
+    ("homeassistant", "components", "music_assistant", "schemas")
+)
 USER_SCOPE_USER = "user"
 USER_SCOPE_USER_OR_SHARED = "user_or_shared"
 USER_SCOPE_SHARED = "shared"
@@ -1662,17 +1666,18 @@ class MusicAssistantTool:
                 "Album type filters are read from the shared default account.",
             )
         try:
-            from homeassistant.components.music_assistant.schemas import (
-                LIBRARY_RESULTS_SCHEMA,
-                media_item_dict_from_mass_item,
-            )
+            # Music Assistant stays an optional integration: load its response
+            # schema only when it is installed, without declaring a dependency.
+            ma_schemas = importlib.import_module(MUSIC_ASSISTANT_SCHEMAS_MODULE)
+            library_results_schema = ma_schemas.LIBRARY_RESULTS_SCHEMA
+            media_item_dict_from_mass_item = ma_schemas.media_item_dict_from_mass_item
             from music_assistant_models.auth import AuthProviderType
             from music_assistant_models.errors import (
                 InvalidCommand,
                 InvalidDataError,
                 UserNotFoundError,
             )
-        except ImportError:
+        except (ImportError, AttributeError):
             return None, unsupported
         try:
             from music_assistant_client.exceptions import InvalidServerVersion
@@ -1723,7 +1728,7 @@ class MusicAssistantTool:
             _LOGGER.debug("Music Assistant rejected a per-user library read", exc_info=True)
             return None, unsupported
 
-        response = LIBRARY_RESULTS_SCHEMA(
+        response = library_results_schema(
             {
                 "items": [media_item_dict_from_mass_item(mass, item) for item in items],
                 "limit": service_data["limit"],
