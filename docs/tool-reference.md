@@ -519,21 +519,28 @@ results match that person where the installed versions support it:
 
 | Tool | Requesting user's view | Otherwise |
 | --- | --- | --- |
-| `get_music_assistant_library` (including `favorite`) | Music Assistant 2.11 or newer, and the Home Assistant user is linked to a Music Assistant account | Shared default account |
+| `get_music_assistant_library` (including `favorite` and `album_type`) | Music Assistant 2.11 or newer, Home Assistant 2026.8 or newer, and the Home Assistant user is linked to a Music Assistant account | Shared default account |
 | `search_music_assistant`, contextual search | Home Assistant 2026.11 or newer | Shared default account |
 | `play_music_assistant` (including name lookup) | Home Assistant 2026.8 or newer for playback, 2026.11 or newer for name lookup | Shared default account |
 | Player controls, queue reads, and transfers | Home Assistant checks the user's entity permissions | Unchanged |
 
 Music Assistant links a Home Assistant user to its own account after that
 person opens Music Assistant from the Home Assistant sidebar or signs in with
-Home Assistant. Successful search, library, and playback results include a
+Home Assistant. Home Assistant 2026.8 matches playback to a Music Assistant user
+by name; 2026.9 and newer use the link. Successful search, library, and playback results include a
 `user_scope` field and a `User scope:` line: `user` means the result came from
 the person's own account, `user_or_shared` means Home Assistant asked for the
 person but Music Assistant falls back to its shared default account when the
 person has no linked account, and `shared` explains why the shared account was
 used. Voice satellites and external MCP clients usually carry no Home Assistant
-user, so they get the shared view. A user Music Assistant does not allow to
-read the library gets an error instead of the shared view.
+user, so they get the shared view. If Music Assistant refuses the personal
+library read, for example because the linked account may not read the library
+or Home Assistant's Music Assistant account may not act for other users, the
+tool returns an error instead of the shared view.
+
+Moving a queue with `transfer_music_assistant_queue` stops and clears the
+source queue, so a non-administrator must be allowed to control the source
+player too, or every Music Assistant player when no source is named.
 
 Music Assistant does not let Home Assistant change favorites or read recently
 played items on behalf of another user, so those stay with the shared account.

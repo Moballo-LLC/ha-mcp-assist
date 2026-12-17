@@ -412,8 +412,9 @@ _IN_PROCESS_BRIDGE_FAMILIES = frozenset(
     {TOOL_FAMILY_ASSIST_BRIDGE, TOOL_FAMILY_LLM_API_BRIDGE, TOOL_FAMILY_MUSIC_ASSISTANT}
 )
 # Music Assistant 2.11 resolves per-user sources and favorites, which can be
-# slower than shared lookups. Give that family a longer in-process deadline.
-_IN_PROCESS_FAMILY_TIMEOUTS = {TOOL_FAMILY_MUSIC_ASSISTANT: 45}
+# slower than shared lookups. The deadline leaves room after the 40-second name
+# lookup budget for playback to start.
+_IN_PROCESS_FAMILY_TIMEOUTS = {TOOL_FAMILY_MUSIC_ASSISTANT: 60}
 _REQUEST_CONVERSATION_ID: ContextVar[str | None] = ContextVar(
     "mcp_assist_request_conversation_id", default=None
 )

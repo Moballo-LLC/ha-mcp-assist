@@ -808,6 +808,7 @@ async def test_contextual_search_uses_real_catalog_and_selected_instance(
 
 import sys  # noqa: E402
 from contextlib import contextmanager  # noqa: E402
+from enum import StrEnum  # noqa: E402
 from types import ModuleType, SimpleNamespace  # noqa: E402
 
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
@@ -848,6 +849,15 @@ class _InsufficientPermissions(Exception):
     pass
 
 
+class _AlbumType(StrEnum):
+    """Stand-in for music_assistant_models.enums.AlbumType."""
+
+    ALBUM = "album"
+    SINGLE = "single"
+    EP = "ep"
+    COMPILATION = "compilation"
+
+
 def _install_fake_music_assistant_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """Provide the small client/model surface the per-user library path imports."""
     schemas = ModuleType("homeassistant.components.music_assistant.schemas")
@@ -855,6 +865,8 @@ def _install_fake_music_assistant_modules(monkeypatch: pytest.MonkeyPatch) -> No
     schemas.media_item_dict_from_mass_item = lambda _mass, item: dict(item)
     auth = ModuleType("music_assistant_models.auth")
     auth.AuthProviderType = SimpleNamespace(HOME_ASSISTANT=SimpleNamespace(value="homeassistant"))
+    enums = ModuleType("music_assistant_models.enums")
+    enums.AlbumType = _AlbumType
     errors = ModuleType("music_assistant_models.errors")
     errors.UserNotFoundError = _UserNotFoundError
     errors.InvalidCommand = _InvalidCommand
@@ -863,6 +875,7 @@ def _install_fake_music_assistant_modules(monkeypatch: pytest.MonkeyPatch) -> No
         "homeassistant.components.music_assistant.schemas": schemas,
         "music_assistant_models": ModuleType("music_assistant_models"),
         "music_assistant_models.auth": auth,
+        "music_assistant_models.enums": enums,
         "music_assistant_models.errors": errors,
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
@@ -1041,6 +1054,7 @@ async def test_library_permission_denial_never_widens_to_shared_view(hass, monke
         result = await tool.handle_call("get_music_assistant_library", {"media_type": "track"})
 
     assert shared_calls == []
+    assert result["isError"] is True
     assert "❌ Error" in result["content"][0]["text"]
     assert "user_scope" not in result
 
@@ -1120,3 +1134,126 @@ async def test_agent_dispatches_music_assistant_in_process_with_native_identity(
     await asyncio.gather(call_as("user-a"), call_as("user-b"))
     assert sorted(captured) == ["user-a", "user-b"]
     assert REQUEST_HA_CONTEXT.get() is None
+
+
+def _ma_client_with_albums(calls):
+    async def get_library_albums(**kwargs):
+        calls.append(kwargs)
+        return [{"name": "My EP", "uri": "library://album/3"}]
+
+    return get_library_albums
+
+
+async def test_library_album_type_filter_stays_in_the_users_view(
+    hass, monkeypatch, loaded_ma_entry
+):
+    _install_fake_music_assistant_modules(monkeypatch)
+    calls = []
+    entry = loaded_ma_entry(schema_version=133, get_library_tracks=None)
+    entry.runtime_data.mass.music.get_library_albums = _ma_client_with_albums(calls)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call(
+            "get_music_assistant_library", {"media_type": "album", "album_type": "EP"}
+        )
+
+    assert shared_calls == []
+    assert calls[0]["album_types"] == [_AlbumType.EP]
+    assert calls[0]["user"]["user_id"] == "user-a"
+    assert result["user_scope"]["scope"] == "user"
+
+
+async def _add_user(hass, *, admin: bool, allowed: set[str]):
+    from homeassistant.auth.permissions import PolicyPermissions
+
+    user = await hass.auth.async_create_user("Listener", group_ids=[])
+    policy = {"entities": {"entity_ids": {entity_id: True for entity_id in allowed}}}
+    user.is_owner = admin
+    user._permissions = PolicyPermissions(policy, None)
+    return user
+
+
+def _register_transfer_service(hass, calls):
+    async def transfer(call):
+        calls.append(dict(call.data))
+
+    hass.services.async_register("music_assistant", "transfer_queue", transfer)
+
+
+async def _resolve_named(**kwargs):
+    value = kwargs.get("media_player")
+    return [value], f"Resolved {value}"
+
+
+@pytest.mark.parametrize("source", ["media_player.den", None])
+async def test_transfer_requires_control_of_the_source_queue(hass, monkeypatch, source):
+    """Music Assistant clears the source queue, so the user must control it too."""
+    tool = MusicAssistantTool(hass)
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", _resolve_named)
+    monkeypatch.setattr(tool, "_friendly_names_for_entities", lambda ids: list(ids))
+    monkeypatch.setattr(
+        tool,
+        "_get_music_assistant_player_catalog",
+        lambda: [{"entity_id": "media_player.den"}, {"entity_id": "media_player.kitchen"}],
+    )
+    calls = []
+    _register_transfer_service(hass, calls)
+    user = await _add_user(hass, admin=False, allowed={"media_player.kitchen"})
+    args = {"media_player": "media_player.kitchen"}
+    if source:
+        args["source_media_player"] = source
+
+    with _as_user(user.id, "transfer_music_assistant_queue"):
+        result = await tool.handle_call("transfer_music_assistant_queue", args)
+
+    assert calls == []
+    assert result["isError"] is True
+
+
+async def test_transfer_allows_a_source_the_user_controls(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", _resolve_named)
+    monkeypatch.setattr(tool, "_friendly_names_for_entities", lambda ids: list(ids))
+    calls = []
+    _register_transfer_service(hass, calls)
+    user = await _add_user(
+        hass, admin=False, allowed={"media_player.kitchen", "media_player.den"}
+    )
+
+    with _as_user(user.id, "transfer_music_assistant_queue"):
+        result = await tool.handle_call(
+            "transfer_music_assistant_queue",
+            {"media_player": "media_player.kitchen", "source_media_player": "media_player.den"},
+        )
+
+    assert not result["isError"]
+    assert calls == [{"entity_id": "media_player.kitchen", "source_player": "media_player.den"}]
+
+
+async def test_library_falls_back_when_the_bundled_client_lacks_user(
+    hass, monkeypatch, loaded_ma_entry
+):
+    """Home Assistant 2026.7 and older bundle a client whose library calls lack user."""
+    _install_fake_music_assistant_modules(monkeypatch)
+    calls = []
+
+    async def get_library_tracks(favorite=None, search=None, limit=None, offset=None,
+                                 order_by=None, provider=None):
+        calls.append("called")
+        return []
+
+    loaded_ma_entry(schema_version=133, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call("get_music_assistant_library", {"media_type": "track"})
+
+    assert calls == []
+    assert len(shared_calls) == 1
+    assert not result["isError"]
+    assert result["user_scope"]["reason"] == "music_assistant_unsupported"

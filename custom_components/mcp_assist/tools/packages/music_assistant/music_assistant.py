@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import importlib
+import inspect
 from datetime import date, datetime, time
 from difflib import SequenceMatcher
 import json
@@ -13,6 +14,7 @@ import re
 from typing import Any, Dict, List, Tuple
 import unicodedata
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components.homeassistant import async_should_expose
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
@@ -902,9 +904,14 @@ class MusicAssistantTool:
         elif shuffle_requested:
             text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
+        user_scope = self._service_user_scope("play_media")
+        lookup_scope = self._service_user_scope("search")
+        names_resolved = normalized_media_id != requested_media_id
+        if names_resolved and lookup_scope["scope"] == USER_SCOPE_SHARED:
+            user_scope = lookup_scope
         return self._with_user_scope(
             self._text_result("\n".join(text_parts), is_error=shuffle_error is not None),
-            self._service_user_scope("play_media"),
+            user_scope,
         )
 
     @staticmethod
@@ -1303,7 +1310,7 @@ class MusicAssistantTool:
         except Exception as err:
             error_msg = f"Music Assistant get_library failed: {err}"
             _LOGGER.exception(error_msg)
-            return self._text_result(f"❌ Error: {error_msg}")
+            return self._text_result(f"❌ Error: {error_msg}", is_error=True)
         if response is not None:
             result = self._format_music_assistant_response(
                 "get_library", response, summary_label
@@ -1520,6 +1527,22 @@ class MusicAssistantTool:
             return self._text_result(
                 "❌ Error: source and target Music Assistant players must be different."
             )
+        # Home Assistant checks the target entity only. Music Assistant stops and
+        # clears the source queue, so the requesting user must control it too.
+        possible_sources = source_player_ids or [
+            record["entity_id"] for record in self._get_music_assistant_player_catalog()
+        ]
+        if not await self._caller_can_control(possible_sources):
+            return self._text_result(
+                "❌ Error: the requesting user cannot control "
+                + (
+                    "the source Music Assistant player."
+                    if source_player_ids
+                    else "every Music Assistant player. Name a source_media_player "
+                    "they can control."
+                ),
+                is_error=True,
+            )
 
         service_data: Dict[str, Any] = {
             "entity_id": target_player_ids[0],
@@ -1594,6 +1617,34 @@ class MusicAssistantTool:
             kwargs.setdefault("context", context)
         return await self.hass.services.async_call(*args, **kwargs)
 
+    @staticmethod
+    def _accepts_keywords(method: Any, *names: str) -> bool:
+        """Return whether a client method accepts the given keyword arguments."""
+        if not callable(method):
+            return False
+        try:
+            parameters = inspect.signature(method).parameters
+        except (TypeError, ValueError):
+            return False
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+            return True
+        return all(name in parameters for name in names)
+
+    async def _caller_can_control(self, entity_ids: List[str]) -> bool:
+        """Return whether the requesting user, if any, may control every entity."""
+        context = self._caller_context()
+        if context is None:
+            return True
+        user = await self.hass.auth.async_get_user(context.user_id)
+        if user is None:
+            return False
+        if user.is_admin:
+            return True
+        return all(
+            user.permissions.check_entity(entity_id, POLICY_CONTROL)
+            for entity_id in entity_ids
+        )
+
     def _shared_user_scope(self, reason: str, detail: str) -> Dict[str, str]:
         """Describe a result that used Music Assistant's shared default account."""
         return {"scope": USER_SCOPE_SHARED, "reason": reason, "detail": detail}
@@ -1601,8 +1652,7 @@ class MusicAssistantTool:
     def _no_user_scope(self) -> Dict[str, str]:
         return self._shared_user_scope(
             "no_home_assistant_user",
-            "No Home Assistant user is attached to this request, so Music Assistant "
-            "used its shared default account.",
+            "shared Music Assistant account (no Home Assistant user on this request).",
         )
 
     def _service_user_scope(self, service: str) -> Dict[str, str]:
@@ -1613,16 +1663,15 @@ class MusicAssistantTool:
         if minimum is None or (MAJOR_VERSION, MINOR_VERSION) < minimum:
             return self._shared_user_scope(
                 "home_assistant_unsupported",
-                "This Home Assistant release does not pass the requesting user to "
-                "Music Assistant here, so it used the shared default account.",
+                "shared Music Assistant account (this Home Assistant release does not "
+                "pass the user here).",
             )
         return {
             "scope": USER_SCOPE_USER_OR_SHARED,
             "reason": "home_assistant_linked_user",
             "detail": (
-                "Music Assistant acted as the requesting Home Assistant user's linked "
-                "account, or as the shared default account if that user has no linked "
-                "Music Assistant account."
+                "requesting user's Music Assistant account, or the shared account if "
+                "Music Assistant has none for them."
             ),
         }
 
@@ -1656,15 +1705,9 @@ class MusicAssistantTool:
             return None, self._no_user_scope()
         unsupported = self._shared_user_scope(
             "music_assistant_unsupported",
-            "This Music Assistant setup cannot read a personal library for the "
-            "requesting user (Music Assistant 2.11 or newer is required), so results "
-            "use the shared default account.",
+            "shared Music Assistant account (personal libraries need Music Assistant "
+            "2.11 and Home Assistant 2026.8 or newer).",
         )
-        if "album_type" in service_data:
-            return None, self._shared_user_scope(
-                "album_type_unsupported",
-                "Album type filters are read from the shared default account.",
-            )
         try:
             # Music Assistant stays an optional integration: load its response
             # schema only when it is installed, without declaring a dependency.
@@ -1672,6 +1715,7 @@ class MusicAssistantTool:
             library_results_schema = ma_schemas.LIBRARY_RESULTS_SCHEMA
             media_item_dict_from_mass_item = ma_schemas.media_item_dict_from_mass_item
             from music_assistant_models.auth import AuthProviderType
+            from music_assistant_models.enums import AlbumType
             from music_assistant_models.errors import (
                 InvalidCommand,
                 InvalidDataError,
@@ -1696,8 +1740,9 @@ class MusicAssistantTool:
         if (
             type(schema_version) is not int
             or schema_version < USER_LIBRARY_MIN_SCHEMA
-            or not callable(method)
+            or not self._accepts_keywords(method, "user")
         ):
+            # Home Assistant 2026.7 and older bundle a client without `user`.
             return None, unsupported
 
         order_by = service_data.get("order_by", "name")
@@ -1715,14 +1760,23 @@ class MusicAssistantTool:
         }
         if media_type == "artist":
             params["album_artists_only"] = bool(service_data.get("album_artists_only"))
+        if "album_type" in service_data:
+            album_type = str(service_data["album_type"]).strip().lower()
+            if (
+                media_type != "album"
+                or album_type not in {member.value for member in AlbumType}
+                or not self._accepts_keywords(method, "album_types")
+            ):
+                return None, unsupported
+            params["album_types"] = [AlbumType(album_type)]
         try:
             async with asyncio.timeout(USER_LIBRARY_TIMEOUT):
                 items = await method(**params)
         except UserNotFoundError:
             return None, self._shared_user_scope(
                 "no_linked_music_assistant_user",
-                "The requesting Home Assistant user has no linked Music Assistant "
-                "account, so results use the shared default account.",
+                "shared Music Assistant account (the requesting user has no linked "
+                "Music Assistant account).",
             )
         except (InvalidCommand, InvalidDataError, InvalidServerVersion):
             _LOGGER.debug("Music Assistant rejected a per-user library read", exc_info=True)
@@ -1740,10 +1794,7 @@ class MusicAssistantTool:
         return response, {
             "scope": USER_SCOPE_USER,
             "reason": "music_assistant_linked_user",
-            "detail": (
-                "Results come from the requesting Home Assistant user's own Music "
-                "Assistant account, including their personal favorites."
-            ),
+            "detail": "requesting user's own Music Assistant account.",
         }
 
     def _publish_progress(self, stage: str, message: str, **payload: Any) -> None:
