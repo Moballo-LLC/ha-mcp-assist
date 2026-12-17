@@ -321,7 +321,10 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "favorite": {
                     "type": "boolean",
-                    "description": "Optional favorite filter.",
+                    "description": (
+                        "Optional favorite filter. true lists favorites. On Music Assistant "
+                        "2.11+ false lists disliked items; omit it to list everything."
+                    ),
                 },
                 "limit": {
                     "type": "integer",
@@ -1529,10 +1532,13 @@ class MusicAssistantTool:
             )
         # Home Assistant checks the target entity only. Music Assistant stops and
         # clears the source queue, so the requesting user must control it too.
-        possible_sources = source_player_ids or [
-            record["entity_id"] for record in self._get_music_assistant_player_catalog()
-        ]
-        if not await self._caller_can_control(possible_sources):
+        # Without a named source, Home Assistant picks any playing queue, including
+        # players that are hidden or have no entity, so only admins may omit it.
+        if source_player_ids:
+            source_allowed = await self._caller_can_control(source_player_ids)
+        else:
+            source_allowed = await self._caller_is_unrestricted()
+        if not source_allowed:
             return self._text_result(
                 "❌ Error: the requesting user cannot control "
                 + (
@@ -1630,16 +1636,27 @@ class MusicAssistantTool:
             return True
         return all(name in parameters for name in names)
 
-    async def _caller_can_control(self, entity_ids: List[str]) -> bool:
-        """Return whether the requesting user, if any, may control every entity."""
+    async def _caller_user(self):
+        """Return the requesting Home Assistant user, if any."""
         context = self._caller_context()
         if context is None:
+            return None
+        return await self.hass.auth.async_get_user(context.user_id)
+
+    async def _caller_is_unrestricted(self) -> bool:
+        """Return whether there is no requesting user or the user is an admin."""
+        if self._caller_context() is None:
             return True
-        user = await self.hass.auth.async_get_user(context.user_id)
-        if user is None:
+        user = await self._caller_user()
+        return user is not None and user.is_admin
+
+    async def _caller_can_control(self, entity_ids: List[str]) -> bool:
+        """Return whether the requesting user, if any, may control every entity."""
+        if await self._caller_is_unrestricted():
+            return True
+        user = await self._caller_user()
+        if user is None or not entity_ids:
             return False
-        if user.is_admin:
-            return True
         return all(
             user.permissions.check_entity(entity_id, POLICY_CONTROL)
             for entity_id in entity_ids
@@ -1767,7 +1784,11 @@ class MusicAssistantTool:
                 or album_type not in {member.value for member in AlbumType}
                 or not self._accepts_keywords(method, "album_types")
             ):
-                return None, unsupported
+                return None, self._shared_user_scope(
+                    "music_assistant_unsupported",
+                    "shared Music Assistant account (the personal library read does not "
+                    "support this album_type request).",
+                )
             params["album_types"] = [AlbumType(album_type)]
         try:
             async with asyncio.timeout(USER_LIBRARY_TIMEOUT):

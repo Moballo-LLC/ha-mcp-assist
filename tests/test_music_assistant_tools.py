@@ -1167,12 +1167,13 @@ async def test_library_album_type_filter_stays_in_the_users_view(
 
 
 async def _add_user(hass, *, admin: bool, allowed: set[str]):
-    from homeassistant.auth.permissions import PolicyPermissions
+    from homeassistant.auth.models import Group
 
-    user = await hass.auth.async_create_user("Listener", group_ids=[])
     policy = {"entities": {"entity_ids": {entity_id: True for entity_id in allowed}}}
+    user = await hass.auth.async_create_user("Listener", group_ids=[])
+    user.groups = [Group(name="Listeners", policy=policy)]
     user.is_owner = admin
-    user._permissions = PolicyPermissions(policy, None)
+    assert user.is_admin is admin
     return user
 
 
@@ -1257,3 +1258,20 @@ async def test_library_falls_back_when_the_bundled_client_lacks_user(
     assert len(shared_calls) == 1
     assert not result["isError"]
     assert result["user_scope"]["reason"] == "music_assistant_unsupported"
+
+
+async def test_transfer_lets_an_admin_omit_the_source(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", _resolve_named)
+    monkeypatch.setattr(tool, "_friendly_names_for_entities", lambda ids: list(ids))
+    calls = []
+    _register_transfer_service(hass, calls)
+    user = await _add_user(hass, admin=True, allowed=set())
+
+    with _as_user(user.id, "transfer_music_assistant_queue"):
+        result = await tool.handle_call(
+            "transfer_music_assistant_queue", {"media_player": "media_player.kitchen"}
+        )
+
+    assert not result["isError"]
+    assert calls == [{"entity_id": "media_player.kitchen"}]

@@ -539,8 +539,9 @@ or Home Assistant's Music Assistant account may not act for other users, the
 tool returns an error instead of the shared view.
 
 Moving a queue with `transfer_music_assistant_queue` stops and clears the
-source queue, so a non-administrator must be allowed to control the source
-player too, or every Music Assistant player when no source is named.
+source queue, so a non-administrator must name a `source_media_player` they
+are allowed to control. Without a named source, Home Assistant picks any
+playing queue, so only administrators may leave it out.
 
 Music Assistant does not let Home Assistant change favorites or read recently
 played items on behalf of another user, so those stay with the shared account.
