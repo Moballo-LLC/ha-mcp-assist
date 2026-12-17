@@ -13,6 +13,9 @@ from typing import Any, Dict, List, Tuple
 import unicodedata
 
 from homeassistant.components.homeassistant import async_should_expose
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
+from homeassistant.core import Context
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -32,13 +35,29 @@ except ImportError:  # pragma: no cover - older Home Assistant versions
 from ....const import DOMAIN, MAX_ENTITIES_PER_DISCOVERY
 from ....discovery import EntityDiscovery
 from ....registry_compat import is_music_assistant_entity
+from ....request_context import current_ha_scope
 
 _LOGGER = logging.getLogger(__name__)
 
 PLAYBACK_SEARCH_LIMIT = 20
-PLAYBACK_SEARCH_TIMEOUT = 15
+# Music Assistant 2.11 resolves per-user sources, so lookups can take longer.
+PLAYBACK_SEARCH_TIMEOUT = 25
 PLAYBACK_NAME_LIST_LIMIT = 5
-PLAYBACK_NAME_LIST_TIMEOUT = 30
+PLAYBACK_NAME_LIST_TIMEOUT = 40
+USER_LIBRARY_TIMEOUT = 30
+# First Music Assistant API schema whose client sends a Home Assistant-linked user
+# on music item commands (Music Assistant 2.11; 2.10 stops at schema 65).
+USER_LIBRARY_MIN_SCHEMA = 101
+# First Home Assistant releases whose music_assistant integration acts as the
+# Home Assistant user attached to the service call.
+CALLER_SCOPED_SERVICE_MIN_HA = {
+    "play_media": (2026, 8),
+    "search": (2026, 11),
+    "search_media": (2026, 11),
+}
+USER_SCOPE_USER = "user"
+USER_SCOPE_USER_OR_SHARED = "user_or_shared"
+USER_SCOPE_SHARED = "shared"
 PLAYBACK_MATCH_THRESHOLD = 0.90
 PLAYBACK_MATCH_MARGIN = 0.08
 MUSIC_ASSISTANT_LIBRARY_MEDIA_TYPES = (
@@ -819,7 +838,7 @@ class MusicAssistantTool:
         )
 
         try:
-            await self.hass.services.async_call(
+            await self._async_call_service(
                 domain="music_assistant",
                 service="play_media",
                 service_data={**service_data, "entity_id": resolved_player_ids},
@@ -835,7 +854,7 @@ class MusicAssistantTool:
         shuffle_error = None
         if shuffle_requested and self.hass.services.has_service("media_player", "shuffle_set"):
             try:
-                await self.hass.services.async_call(
+                await self._async_call_service(
                     domain="media_player",
                     service="shuffle_set",
                     service_data={
@@ -879,7 +898,10 @@ class MusicAssistantTool:
         elif shuffle_requested:
             text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
-        return self._text_result("\n".join(text_parts), is_error=shuffle_error is not None)
+        return self._with_user_scope(
+            self._text_result("\n".join(text_parts), is_error=shuffle_error is not None),
+            self._service_user_scope("play_media"),
+        )
 
     @staticmethod
     def _is_canonical_music_assistant_uri(value: Any) -> bool:
@@ -954,7 +976,7 @@ class MusicAssistantTool:
                 service_data[key] = args[key].strip()
         try:
             async with asyncio.timeout(PLAYBACK_SEARCH_TIMEOUT):
-                response = await self.hass.services.async_call(
+                response = await self._async_call_service(
                     domain="music_assistant",
                     service="search",
                     service_data=service_data,
@@ -1160,11 +1182,12 @@ class MusicAssistantTool:
         if isinstance(args.get("library_only"), bool):
             service_data["library_only"] = args["library_only"]
 
-        return await self._call_music_assistant_response_service(
+        result = await self._call_music_assistant_response_service(
             service="search",
             service_data=service_data,
             summary_label=f"Music Assistant search for {name}",
         )
+        return self._with_user_scope(result, self._service_user_scope("search"))
 
     async def _search_music_assistant_within_result(
         self,
@@ -1193,7 +1216,7 @@ class MusicAssistantTool:
                 is_error=True,
             )
         try:
-            response = await self.hass.services.async_call(
+            response = await self._async_call_service(
                 "media_player",
                 "search_media",
                 {
@@ -1219,11 +1242,14 @@ class MusicAssistantTool:
             if result_error
             else "✅ Searched within the selected Music Assistant result."
         )
-        return self._text_result(
-            f"{introduction}\n{resolution_text}\n\nResponse:\n"
-            + json.dumps(serialized, indent=2, ensure_ascii=False),
-            is_error=result_error,
-            response=serialized,
+        return self._with_user_scope(
+            self._text_result(
+                f"{introduction}\n{resolution_text}\n\nResponse:\n"
+                + json.dumps(serialized, indent=2, ensure_ascii=False),
+                is_error=result_error,
+                response=serialized,
+            ),
+            self._service_user_scope("search_media"),
         )
 
     async def tool_get_music_assistant_library(
@@ -1265,11 +1291,26 @@ class MusicAssistantTool:
             if isinstance(args.get(key), bool):
                 service_data[key] = args[key]
 
-        return await self._call_music_assistant_response_service(
-            service="get_library",
-            service_data=service_data,
-            summary_label=f"Music Assistant {media_type} library",
-        )
+        summary_label = f"Music Assistant {media_type} library"
+        try:
+            response, user_scope = await self._get_library_as_caller(
+                config_entry, service_data
+            )
+        except Exception as err:
+            error_msg = f"Music Assistant get_library failed: {err}"
+            _LOGGER.exception(error_msg)
+            return self._text_result(f"❌ Error: {error_msg}")
+        if response is not None:
+            result = self._format_music_assistant_response(
+                "get_library", response, summary_label
+            )
+        else:
+            result = await self._call_music_assistant_response_service(
+                service="get_library",
+                service_data=service_data,
+                summary_label=summary_label,
+            )
+        return self._with_user_scope(result, user_scope)
 
     async def tool_get_music_assistant_queue(
         self,
@@ -1491,7 +1532,7 @@ class MusicAssistantTool:
         )
 
         try:
-            await self.hass.services.async_call(
+            await self._async_call_service(
                 domain="music_assistant",
                 service="transfer_queue",
                 service_data=service_data,
@@ -1525,6 +1566,180 @@ class MusicAssistantTool:
         if isinstance(args.get("auto_play"), bool):
             text_parts.append(f"Auto play: {'yes' if args['auto_play'] else 'no'}.")
         return self._text_result("\n".join(text_parts))
+
+    def _caller_context(self) -> Context | None:
+        """Return the native context of the Home Assistant user asking, if any.
+
+        Only MCP Assist's own in-process conversation dispatch supplies it. HTTP MCP
+        clients cannot claim a user through tool arguments or request metadata.
+        """
+        scope = current_ha_scope()
+        context = scope.context if scope is not None else None
+        if isinstance(context, Context) and context.user_id:
+            return context
+        return None
+
+    async def _async_call_service(self, *args: Any, **kwargs: Any) -> Any:
+        """Call a Home Assistant service as the requesting user when one is known.
+
+        Home Assistant then applies that user's entity permissions, and recent
+        music_assistant releases act as the user's linked Music Assistant account.
+        """
+        context = self._caller_context()
+        if context is not None:
+            kwargs.setdefault("context", context)
+        return await self.hass.services.async_call(*args, **kwargs)
+
+    def _shared_user_scope(self, reason: str, detail: str) -> Dict[str, str]:
+        """Describe a result that used Music Assistant's shared default account."""
+        return {"scope": USER_SCOPE_SHARED, "reason": reason, "detail": detail}
+
+    def _no_user_scope(self) -> Dict[str, str]:
+        return self._shared_user_scope(
+            "no_home_assistant_user",
+            "No Home Assistant user is attached to this request, so Music Assistant "
+            "used its shared default account.",
+        )
+
+    def _service_user_scope(self, service: str) -> Dict[str, str]:
+        """Describe whose Music Assistant view a music_assistant service call used."""
+        if self._caller_context() is None:
+            return self._no_user_scope()
+        minimum = CALLER_SCOPED_SERVICE_MIN_HA.get(service)
+        if minimum is None or (MAJOR_VERSION, MINOR_VERSION) < minimum:
+            return self._shared_user_scope(
+                "home_assistant_unsupported",
+                "This Home Assistant release does not pass the requesting user to "
+                "Music Assistant here, so it used the shared default account.",
+            )
+        return {
+            "scope": USER_SCOPE_USER_OR_SHARED,
+            "reason": "home_assistant_linked_user",
+            "detail": (
+                "Music Assistant acted as the requesting Home Assistant user's linked "
+                "account, or as the shared default account if that user has no linked "
+                "Music Assistant account."
+            ),
+        }
+
+    @staticmethod
+    def _with_user_scope(result: Dict[str, Any], user_scope: Dict[str, str]) -> Dict[str, Any]:
+        """Attach whose Music Assistant view produced a successful result."""
+        if result.get("isError"):
+            return result
+        result["user_scope"] = dict(user_scope)
+        content = result.get("content")
+        if content and isinstance(content[0], dict) and isinstance(content[0].get("text"), str):
+            head, separator, tail = content[0]["text"].partition("\n")
+            content[0]["text"] = f"{head}\nUser scope: {user_scope['detail']}{separator}{tail}"
+        return result
+
+    async def _get_library_as_caller(
+        self,
+        config_entry: Any,
+        service_data: Dict[str, Any],
+    ) -> Tuple[Any, Dict[str, str]]:
+        """Read the library as the requesting user's own Music Assistant account.
+
+        Home Assistant's music_assistant.get_library only accepts a Music Assistant
+        username, so this asks the integration's client to act as the Home Assistant
+        user through their provider link. It returns no response, so the caller
+        uses the shared service, whenever that is unavailable or the user has no
+        linked account. Permission errors propagate instead of widening access.
+        """
+        context = self._caller_context()
+        if context is None:
+            return None, self._no_user_scope()
+        unsupported = self._shared_user_scope(
+            "music_assistant_unsupported",
+            "This Music Assistant setup cannot read a personal library for the "
+            "requesting user (Music Assistant 2.11 or newer is required), so results "
+            "use the shared default account.",
+        )
+        if "album_type" in service_data:
+            return None, self._shared_user_scope(
+                "album_type_unsupported",
+                "Album type filters are read from the shared default account.",
+            )
+        try:
+            from homeassistant.components.music_assistant.schemas import (
+                LIBRARY_RESULTS_SCHEMA,
+                media_item_dict_from_mass_item,
+            )
+            from music_assistant_models.auth import AuthProviderType
+            from music_assistant_models.errors import (
+                InvalidCommand,
+                InvalidDataError,
+                UserNotFoundError,
+            )
+        except ImportError:
+            return None, unsupported
+        try:
+            from music_assistant_client.exceptions import InvalidServerVersion
+        except ImportError:  # pragma: no cover - depends on the installed client
+            InvalidServerVersion = InvalidCommand
+
+        runtime_data = (
+            getattr(config_entry, "runtime_data", None)
+            if getattr(config_entry, "state", None) is ConfigEntryState.LOADED
+            else None
+        )
+        mass = getattr(runtime_data, "mass", None)
+        schema_version = getattr(getattr(mass, "server_info", None), "schema_version", None)
+        media_type = service_data["media_type"]
+        method = getattr(getattr(mass, "music", None), f"get_library_{media_type}s", None)
+        if (
+            type(schema_version) is not int
+            or schema_version < USER_LIBRARY_MIN_SCHEMA
+            or not callable(method)
+        ):
+            return None, unsupported
+
+        order_by = service_data.get("order_by", "name")
+        params: Dict[str, Any] = {
+            "favorite": service_data.get("favorite"),
+            "search": service_data.get("search"),
+            "limit": service_data["limit"],
+            "offset": service_data["offset"],
+            "order_by": order_by,
+            "user": {
+                "provider": AuthProviderType.HOME_ASSISTANT.value,
+                "user_id": context.user_id,
+                "required": True,
+            },
+        }
+        if media_type == "artist":
+            params["album_artists_only"] = bool(service_data.get("album_artists_only"))
+        try:
+            async with asyncio.timeout(USER_LIBRARY_TIMEOUT):
+                items = await method(**params)
+        except UserNotFoundError:
+            return None, self._shared_user_scope(
+                "no_linked_music_assistant_user",
+                "The requesting Home Assistant user has no linked Music Assistant "
+                "account, so results use the shared default account.",
+            )
+        except (InvalidCommand, InvalidDataError, InvalidServerVersion):
+            _LOGGER.debug("Music Assistant rejected a per-user library read", exc_info=True)
+            return None, unsupported
+
+        response = LIBRARY_RESULTS_SCHEMA(
+            {
+                "items": [media_item_dict_from_mass_item(mass, item) for item in items],
+                "limit": service_data["limit"],
+                "offset": service_data["offset"],
+                "order_by": order_by,
+                "media_type": media_type,
+            }
+        )
+        return response, {
+            "scope": USER_SCOPE_USER,
+            "reason": "music_assistant_linked_user",
+            "detail": (
+                "Results come from the requesting Home Assistant user's own Music "
+                "Assistant account, including their personal favorites."
+            ),
+        }
 
     def _publish_progress(self, stage: str, message: str, **payload: Any) -> None:
         """Forward progress updates to the shared MCP server when available."""
@@ -2037,7 +2252,7 @@ class MusicAssistantTool:
         )
 
         try:
-            response = await self.hass.services.async_call(
+            response = await self._async_call_service(
                 domain="music_assistant",
                 service=service,
                 service_data=service_data,
@@ -2055,7 +2270,15 @@ class MusicAssistantTool:
             tool=f"music_assistant.{service}",
             success=True,
         )
+        return self._format_music_assistant_response(service, response, summary_label)
 
+    def _format_music_assistant_response(
+        self,
+        service: str,
+        response: Any,
+        summary_label: str,
+    ) -> Dict[str, Any]:
+        """Format a Music Assistant response for the model."""
         serialized_response = self._serialize_service_response_value(response)
         text_parts = [f"✅ Retrieved {summary_label}."]
         summary_lines = summarize_music_assistant_response(service, serialized_response)
@@ -2096,7 +2319,7 @@ class MusicAssistantTool:
         )
 
         try:
-            await self.hass.services.async_call(
+            await self._async_call_service(
                 domain="media_player",
                 service=service,
                 service_data={**service_data, "entity_id": resolved_player_ids},
@@ -2158,7 +2381,7 @@ class MusicAssistantTool:
 
         try:
             for entity_id, seek_position in seek_positions.items():
-                await self.hass.services.async_call(
+                await self._async_call_service(
                     domain="media_player",
                     service="media_seek",
                     service_data={

@@ -118,6 +118,18 @@ override those policies or authorize actions. Review the integration or provider
 that publishes these attributes as part of the exposure decision. See the
 [Recorder statistics contract](tool-reference.md#recorder-history).
 
+### Music Assistant user scoping
+
+The built-in Music Assistant tools act as the Home Assistant user only when MCP
+Assist's own conversation agent dispatches them in process. The user comes from
+Home Assistant's native request context. A `user_id` in MCP request metadata or
+tool arguments is never used, so an MCP client cannot pick another person's
+library. With a user attached, Home Assistant applies that user's entity
+permissions to Music Assistant player actions. Personal library reads ask Music
+Assistant for the user's linked account and fail closed if Music Assistant
+denies that account. Without a user or a linked account, results come from the
+shared default account, as before, and the result says so.
+
 ## MCP Server Network Access
 
 The MCP server listens on the configured port, default `8090`. Use

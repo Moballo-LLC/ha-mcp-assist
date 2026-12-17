@@ -802,3 +802,321 @@ async def test_contextual_search_uses_real_catalog_and_selected_instance(
     rejected = await tool.handle_call("search_music_assistant", arguments)
     assert rejected["isError"] is True
     assert len(calls) == 1
+
+
+# --- Per-user (Music Assistant 2.11) scoping -------------------------------------------
+
+import sys  # noqa: E402
+from contextlib import contextmanager  # noqa: E402
+from types import ModuleType, SimpleNamespace  # noqa: E402
+
+from homeassistant.config_entries import ConfigEntryState  # noqa: E402
+from homeassistant.core import Context  # noqa: E402
+
+from custom_components.mcp_assist.request_context import (  # noqa: E402
+    REQUEST_HA_CONTEXT,
+    HAContextScope,
+)
+from custom_components.mcp_assist.tools.packages.music_assistant import (  # noqa: E402
+    music_assistant as ma_module,
+)
+
+
+@contextmanager
+def _as_user(user_id: str | None, tool_name: str = "search_music_assistant"):
+    """Run like MCP Assist's in-process dispatch for the given HA user."""
+    token = REQUEST_HA_CONTEXT.set(HAContextScope(Context(user_id=user_id), tool_name))
+    try:
+        yield
+    finally:
+        REQUEST_HA_CONTEXT.reset(token)
+
+
+class _UserNotFoundError(Exception):
+    pass
+
+
+class _InvalidCommand(Exception):
+    pass
+
+
+class _InvalidDataError(Exception):
+    pass
+
+
+class _InsufficientPermissions(Exception):
+    pass
+
+
+def _install_fake_music_assistant_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide the small client/model surface the per-user library path imports."""
+    schemas = ModuleType("homeassistant.components.music_assistant.schemas")
+    schemas.LIBRARY_RESULTS_SCHEMA = lambda value: value
+    schemas.media_item_dict_from_mass_item = lambda _mass, item: dict(item)
+    auth = ModuleType("music_assistant_models.auth")
+    auth.AuthProviderType = SimpleNamespace(HOME_ASSISTANT=SimpleNamespace(value="homeassistant"))
+    errors = ModuleType("music_assistant_models.errors")
+    errors.UserNotFoundError = _UserNotFoundError
+    errors.InvalidCommand = _InvalidCommand
+    errors.InvalidDataError = _InvalidDataError
+    for name, module in {
+        "homeassistant.components.music_assistant.schemas": schemas,
+        "music_assistant_models": ModuleType("music_assistant_models"),
+        "music_assistant_models.auth": auth,
+        "music_assistant_models.errors": errors,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+@pytest.fixture
+def loaded_ma_entry(hass):
+    """Add a Music Assistant entry that looks loaded, then unmark it before teardown."""
+    entries = []
+
+    def _factory(*, schema_version, get_library_tracks):
+        entry = _add_music_assistant_entry(hass)
+        entry.mock_state(hass, ConfigEntryState.LOADED)
+        entry.runtime_data = SimpleNamespace(
+            mass=SimpleNamespace(
+                server_info=SimpleNamespace(schema_version=schema_version),
+                music=SimpleNamespace(get_library_tracks=get_library_tracks),
+            )
+        )
+        entries.append(entry)
+        return entry
+
+    yield _factory
+    for entry in entries:
+        entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+def _register_shared_library_service(hass, calls):
+    async def get_library(call):
+        calls.append((dict(call.data), call.context.user_id))
+        return {"items": [{"name": "Shared Song", "uri": "library://track/1"}]}
+
+    hass.services.async_register(
+        "music_assistant", "get_library", get_library,
+        supports_response=SupportsResponse.ONLY,
+    )
+
+
+async def test_music_assistant_services_run_as_the_dispatching_user(hass, monkeypatch):
+    """Native identity is forwarded only inside MCP Assist's own dispatch scope."""
+    _add_music_assistant_entry(hass)
+    tool = MusicAssistantTool(hass)
+    seen = []
+
+    async def search(call):
+        seen.append(call.context.user_id)
+        return {"tracks": []}
+
+    hass.services.async_register(
+        "music_assistant", "search", search, supports_response=SupportsResponse.ONLY
+    )
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 11)
+
+    with _as_user("user-a"):
+        scoped = await tool.handle_call("search_music_assistant", {"name": "Song"})
+    shared = await tool.handle_call("search_music_assistant", {"name": "Song"})
+    with _as_user(None):
+        satellite = await tool.handle_call("search_music_assistant", {"name": "Song"})
+
+    assert seen == ["user-a", None, None]
+    assert scoped["user_scope"]["scope"] == "user_or_shared"
+    assert "User scope:" in scoped["content"][0]["text"].splitlines()[1]
+    assert shared["user_scope"]["scope"] == "shared"
+    assert shared["user_scope"]["reason"] == "no_home_assistant_user"
+    assert satellite["user_scope"]["reason"] == "no_home_assistant_user"
+
+
+async def test_search_reports_shared_scope_on_older_home_assistant(hass, monkeypatch):
+    _add_music_assistant_entry(hass)
+    tool = MusicAssistantTool(hass)
+
+    async def search(call):
+        return {"tracks": []}
+
+    hass.services.async_register(
+        "music_assistant", "search", search, supports_response=SupportsResponse.ONLY
+    )
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 10)
+    with _as_user("user-a"):
+        result = await tool.handle_call("search_music_assistant", {"name": "Song"})
+    assert result["user_scope"] == {
+        "scope": "shared",
+        "reason": "home_assistant_unsupported",
+        "detail": result["user_scope"]["detail"],
+    }
+
+
+async def test_play_music_assistant_reports_user_scope(hass, monkeypatch):
+    _add_music_assistant_entry(hass)
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    played = []
+
+    async def play(call):
+        played.append(call.context.user_id)
+
+    hass.services.async_register("music_assistant", "play_media", play)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 8)
+    with _as_user("user-a", "play_music_assistant"):
+        result = await tool.handle_call(
+            "play_music_assistant",
+            {"media_type": "track", "media_id": "library://track/7"},
+        )
+    assert played == ["user-a"]
+    assert not result["isError"]
+    assert result["user_scope"]["scope"] == "user_or_shared"
+
+
+async def test_library_reads_the_requesting_users_own_favorites(hass, monkeypatch, loaded_ma_entry):
+    _install_fake_music_assistant_modules(monkeypatch)
+    calls = []
+
+    async def get_library_tracks(**kwargs):
+        calls.append(kwargs)
+        return [{"name": "My Song", "uri": "library://track/9", "favorite": True}]
+
+    loaded_ma_entry(schema_version=133, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call(
+            "get_music_assistant_library", {"media_type": "track", "favorite": True}
+        )
+
+    assert shared_calls == []
+    assert calls == [{
+        "favorite": True,
+        "search": None,
+        "limit": 25,
+        "offset": 0,
+        "order_by": "name",
+        "user": {"provider": "homeassistant", "user_id": "user-a", "required": True},
+    }]
+    assert result["user_scope"]["scope"] == "user"
+    assert result["response"]["items"][0]["name"] == "My Song"
+    assert "My Song" in result["content"][0]["text"]
+
+
+async def test_library_falls_back_to_shared_view_for_unlinked_users(hass, monkeypatch, loaded_ma_entry):
+    _install_fake_music_assistant_modules(monkeypatch)
+
+    async def get_library_tracks(**kwargs):
+        raise _UserNotFoundError("no link")
+
+    loaded_ma_entry(schema_version=133, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call("get_music_assistant_library", {"media_type": "track"})
+
+    assert [data.get("username") for data, _user in shared_calls] == [None]
+    assert result["user_scope"]["scope"] == "shared"
+    assert result["user_scope"]["reason"] == "no_linked_music_assistant_user"
+    assert "Shared Song" in result["content"][0]["text"]
+
+
+async def test_library_permission_denial_never_widens_to_shared_view(hass, monkeypatch, loaded_ma_entry):
+    _install_fake_music_assistant_modules(monkeypatch)
+
+    async def get_library_tracks(**kwargs):
+        raise _InsufficientPermissions("denied")
+
+    loaded_ma_entry(schema_version=133, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call("get_music_assistant_library", {"media_type": "track"})
+
+    assert shared_calls == []
+    assert "❌ Error" in result["content"][0]["text"]
+    assert "user_scope" not in result
+
+
+@pytest.mark.parametrize("schema_version", [None, 65])
+async def test_library_uses_shared_service_before_music_assistant_2_11(
+    hass, monkeypatch, loaded_ma_entry, schema_version
+):
+    _install_fake_music_assistant_modules(monkeypatch)
+    calls = []
+
+    async def get_library_tracks(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    loaded_ma_entry(schema_version=schema_version, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call("get_music_assistant_library", {"media_type": "track"})
+
+    assert calls == []
+    assert len(shared_calls) == 1
+    assert result["user_scope"]["reason"] == "music_assistant_unsupported"
+
+
+async def test_library_without_a_user_keeps_the_shared_service(hass, monkeypatch, loaded_ma_entry):
+    _install_fake_music_assistant_modules(monkeypatch)
+    calls = []
+
+    async def get_library_tracks(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    loaded_ma_entry(schema_version=133, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    result = await tool.handle_call("get_music_assistant_library", {"media_type": "track"})
+
+    assert calls == []
+    assert shared_calls[0][1] is None
+    assert result["user_scope"]["reason"] == "no_home_assistant_user"
+
+
+async def test_agent_dispatches_music_assistant_in_process_with_native_identity(
+    hass, profile_entry_factory, system_entry_factory
+):
+    """The model's own calls carry the native user; nothing is read from HTTP context."""
+    import asyncio
+    from custom_components.mcp_assist.agent import MCPAssistConversationEntity
+    from custom_components.mcp_assist.const import CONF_ENABLE_MUSIC_ASSISTANT_SUPPORT
+    from custom_components.mcp_assist.request_context import current_ha_context
+
+    system_entry_factory(data={CONF_ENABLE_MUSIC_ASSISTANT_SUPPORT: True})
+    agent = MCPAssistConversationEntity(hass, profile_entry_factory())
+    captured = []
+
+    async def handle(params):
+        await asyncio.sleep(0)
+        captured.append(current_ha_context().user_id)
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    hass.data.setdefault("mcp_assist", {})["shared_mcp_server"] = SimpleNamespace(
+        handle_tool_call=handle
+    )
+
+    async def call_as(user_id):
+        await agent._call_mcp_tool(
+            "search_music_assistant", {"name": "Song"},
+            SimpleNamespace(context=Context(user_id=user_id)),
+        )
+
+    await asyncio.gather(call_as("user-a"), call_as("user-b"))
+    assert sorted(captured) == ["user-a", "user-b"]
+    assert REQUEST_HA_CONTEXT.get() is None

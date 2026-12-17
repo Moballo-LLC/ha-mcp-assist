@@ -3,7 +3,7 @@
   "id": "music_assistant",
   "name": "Music Assistant",
   "description": "Built-in Music Assistant search, queue, library, and playback tools.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "entrypoint": "tool:MusicAssistantPackageTool",
   "capabilities": [
     "Searches and browses Music Assistant tracks, albums, artists, playlists, radio, audiobooks, and podcasts, and controls Music Assistant players."
