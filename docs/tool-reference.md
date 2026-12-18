@@ -489,7 +489,7 @@ Use the Music Assistant folder URI, including its provider instance and path,
 for folder playback. Music Assistant can also play audiobooks
 and podcasts by URI or by name. For searchable types, every human-readable
 name passed to `play_music_assistant` is searched before
-playback (up to five names per request, within one 30-second list budget).
+playback (up to five names per request, within one 40-second list budget).
 Matching tolerates minor spelling differences and omitted generic type words
 such as "radio" or "station", but requires one clear match with a canonical
 URI. Empty, ambiguous, incomplete, or low-confidence results stop playback;
@@ -501,7 +501,7 @@ Explicit URIs and numeric IDs retain direct playback. If a URI contains a
 literal semicolon, pass it in a JSON array, even for a single item. A semicolon
 in a plain string separates multiple identifiers. In a list, each
 human-readable name is searched while canonical URIs and numeric IDs remain
-direct. Name resolution searches at most 20 results with a 15-second timeout
+direct. Name resolution searches at most 20 results with a 25-second timeout
 and uses the selected players' Music Assistant instance.
 
 For a contextual follow-up, copy both `media_content_id` and
@@ -509,6 +509,45 @@ For a contextual follow-up, copy both `media_content_id` and
 `within_media_content_id` and `within_media_content_type`; select a player when
 the chosen Music Assistant instance has more than one exposed player. Searches
 without these fields keep using Music Assistant's global search.
+
+### Per-user results
+
+Music Assistant 2.11 keeps favorites, libraries, and music source access per
+user. When MCP Assist's own conversation agent calls these tools, it passes the
+Home Assistant user who is asking to Home Assistant and Music Assistant, so
+results match that person where the installed versions support it:
+
+| Tool | Requesting user's view | Otherwise |
+| --- | --- | --- |
+| `get_music_assistant_library` (including `favorite` and `album_type`) | Music Assistant 2.11 or newer, Home Assistant 2026.8 or newer, and the Home Assistant user is linked to a Music Assistant account | Shared default account |
+| `search_music_assistant`, contextual search within an artist | Home Assistant 2026.11 or newer | Shared default account (always for searches within an album or playlist) |
+| `play_music_assistant` (including name lookup) | Home Assistant 2026.8 or newer for playback, 2026.11 or newer for name lookup | Shared default account |
+| Player controls, queue reads, and transfers | Home Assistant checks the user's entity permissions | Unchanged |
+
+Music Assistant links a Home Assistant user to its own account after that
+person opens Music Assistant from the Home Assistant sidebar or signs in with
+Home Assistant. Home Assistant 2026.8 matches playback to a Music Assistant user
+by name; 2026.9 and newer use the link. Successful search, library, and
+playback results include a `user_scope` field and a `User scope:` line: `user`
+means the result came from the person's own account, `user_or_shared` means
+Home Assistant asked for the person but Music Assistant falls back to its
+shared default account when the person has no linked account, and `shared`
+explains why the shared account was used, including when the Music Assistant
+server a search or playback used is older than 2.11. Voice satellites and external MCP clients usually
+carry no Home Assistant user, so they get the shared view. If Music Assistant
+refuses the personal library read, for example because the linked account may
+not read the library or Home Assistant's Music Assistant account may not act
+for other users, the tool returns an error instead of the shared view.
+
+Moving a queue with `transfer_music_assistant_queue` stops and clears the
+source queue, so a non-administrator must name a `source_media_player` they
+are allowed to control. Without a named source, Home Assistant picks any
+playing queue, so only administrators may leave it out. The generic
+`perform_action` tool calls Home Assistant's action directly and does not add
+this check.
+
+Music Assistant does not let Home Assistant change favorites or read recently
+played items on behalf of another user, so those stay with the shared account.
 
 ## Image Tools
 

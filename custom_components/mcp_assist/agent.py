@@ -163,6 +163,7 @@ from .const import (
     TOOL_FAMILY_ASSIST_BRIDGE,
     TOOL_FAMILY_EXTERNAL_CUSTOM,
     TOOL_FAMILY_LLM_API_BRIDGE,
+    TOOL_FAMILY_MUSIC_ASSISTANT,
     TOOL_FAMILY_PROFILE_SETTINGS,
     TOOL_FAMILY_SHARED_SETTINGS,
     get_optional_tool_family,
@@ -403,11 +404,17 @@ _REQUEST_CHAT_LOG: ContextVar[tuple[Any, chat_log.ChatLog] | None] = ContextVar(
 _REQUEST_USER_INPUT: ContextVar[ConversationInput | None] = ContextVar(
     "mcp_assist_request_user_input", default=None
 )
-# Bridges that run in-process so native tools see the request's Home Assistant
+# Families that run in-process so native tools see the request's Home Assistant
 # identity and, for Assist, the satellite device that started the conversation.
+# Music Assistant uses it to scope playback, search, and library results to the
+# Home Assistant user who is asking.
 _IN_PROCESS_BRIDGE_FAMILIES = frozenset(
-    {TOOL_FAMILY_ASSIST_BRIDGE, TOOL_FAMILY_LLM_API_BRIDGE}
+    {TOOL_FAMILY_ASSIST_BRIDGE, TOOL_FAMILY_LLM_API_BRIDGE, TOOL_FAMILY_MUSIC_ASSISTANT}
 )
+# Music Assistant 2.11 resolves per-user sources and favorites, which can be
+# slower than shared lookups. The deadline leaves room after the 40-second name
+# lookup budget for playback to start.
+_IN_PROCESS_FAMILY_TIMEOUTS = {TOOL_FAMILY_MUSIC_ASSISTANT: 60}
 _REQUEST_CONVERSATION_ID: ContextVar[str | None] = ContextVar(
     "mcp_assist_request_conversation_id", default=None
 )
@@ -3700,7 +3707,11 @@ class MCPAssistConversationEntity(ConversationEntity):
                     scope_token = REQUEST_TRUSTED_SCOPE.set(scope)
                     try:
                         try:
-                            async with asyncio.timeout(deadline if trusted else DEFAULT_TRUSTED_CALL_TIMEOUT):
+                            async with asyncio.timeout(
+                                deadline if trusted else _IN_PROCESS_FAMILY_TIMEOUTS.get(
+                                    tool_family, DEFAULT_TRUSTED_CALL_TIMEOUT
+                                )
+                            ):
                                 result = await server.handle_tool_call(payload["params"])
                         except TimeoutError:
                             if scope is None or not scope.acquired:
