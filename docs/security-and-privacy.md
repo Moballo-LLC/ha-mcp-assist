@@ -124,7 +124,11 @@ The built-in Music Assistant tools act as the Home Assistant user only when MCP
 Assist's own conversation agent dispatches them in process. The user comes from
 Home Assistant's native request context. A `user_id` in MCP request metadata or
 tool arguments is never used, so an MCP client cannot pick another person's
-library. With a user attached, Home Assistant applies that user's entity
+library through these tools. Home Assistant's own `music_assistant` actions
+also accept a `username` field from any caller; the generic `perform_action`
+and `call_service_with_response` tools pass it through as Home Assistant
+allows and do not add the checks below. Turn off the Music Assistant tool
+family or response services if that is not acceptable. With a user attached, Home Assistant applies that user's entity
 permissions to Music Assistant player actions. Personal library reads ask Music
 Assistant for the user's linked account and fail closed if Music Assistant
 denies that account. Without a user or a linked account, results come from the

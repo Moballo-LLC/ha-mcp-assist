@@ -1697,6 +1697,12 @@ class MusicAssistantTool:
                 "shared Music Assistant account (this Home Assistant release does not "
                 "pass the user here).",
             )
+        if self._music_assistant_servers_lack_users():
+            return self._shared_user_scope(
+                "music_assistant_unsupported",
+                "shared Music Assistant account (Music Assistant before 2.11 has no "
+                "per-user accounts).",
+            )
         return {
             "scope": USER_SCOPE_USER_OR_SHARED,
             "reason": "home_assistant_linked_user",
@@ -1854,6 +1860,21 @@ class MusicAssistantTool:
         if response is not None:
             result["response"] = response
         return result
+
+    def _music_assistant_servers_lack_users(self) -> bool:
+        """Return True only when every loaded server reports a pre-2.11 schema."""
+        schema_versions = []
+        for entry in self._get_music_assistant_instances():
+            if getattr(entry, "state", None) is not ConfigEntryState.LOADED:
+                continue
+            mass = getattr(getattr(entry, "runtime_data", None), "mass", None)
+            schema_version = getattr(getattr(mass, "server_info", None), "schema_version", None)
+            if type(schema_version) is not int:
+                return False
+            schema_versions.append(schema_version)
+        return bool(schema_versions) and all(
+            version < USER_LIBRARY_MIN_SCHEMA for version in schema_versions
+        )
 
     def _get_music_assistant_instances(self) -> List[Any]:
         """Return configured Music Assistant config entries."""

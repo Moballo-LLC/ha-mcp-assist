@@ -1301,3 +1301,27 @@ async def test_play_reports_both_scopes_when_lookup_is_shared(hass, monkeypatch)
     assert result["user_scope"]["scope"] == "user_or_shared"
     assert result["user_scope"]["lookup_scope"] == "shared"
     assert result["user_scope"]["lookup_reason"] == "home_assistant_unsupported"
+
+
+@pytest.mark.parametrize(("schema_version", "expected"), [(65, "shared"), (133, "user_or_shared")])
+async def test_play_reports_shared_on_music_assistant_before_2_11(
+    hass, monkeypatch, loaded_ma_entry, schema_version, expected
+):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    loaded_ma_entry(schema_version=schema_version, get_library_tracks=None)
+
+    async def play(call):
+        return None
+
+    hass.services.async_register("music_assistant", "play_media", play)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 11)
+    with _as_user("user-a", "play_music_assistant"):
+        result = await tool.handle_call(
+            "play_music_assistant",
+            {"media_type": "track", "media_id": "library://track/7"},
+        )
+
+    assert not result["isError"]
+    assert result["user_scope"]["scope"] == expected

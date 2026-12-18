@@ -532,7 +532,7 @@ by name; 2026.9 and newer use the link. Successful search, library, and playback
 the person's own account, `user_or_shared` means Home Assistant asked for the
 person but Music Assistant falls back to its shared default account when the
 person has no linked account, and `shared` explains why the shared account was
-used. Voice satellites and external MCP clients usually carry no Home Assistant
+used, including when every connected Music Assistant server is older than 2.11. Voice satellites and external MCP clients usually carry no Home Assistant
 user, so they get the shared view. If Music Assistant refuses the personal
 library read, for example because the linked account may not read the library
 or Home Assistant's Music Assistant account may not act for other users, the
@@ -541,7 +541,9 @@ tool returns an error instead of the shared view.
 Moving a queue with `transfer_music_assistant_queue` stops and clears the
 source queue, so a non-administrator must name a `source_media_player` they
 are allowed to control. Without a named source, Home Assistant picks any
-playing queue, so only administrators may leave it out.
+playing queue, so only administrators may leave it out. The generic
+`perform_action` tool calls Home Assistant's action directly and does not add
+this check.
 
 Music Assistant does not let Home Assistant change favorites or read recently
 played items on behalf of another user, so those stay with the shared account.
