@@ -1509,7 +1509,9 @@ class MusicAssistantTool:
     ) -> str | None:
         """List queue items for each player and rebuild the result around them.
 
-        Without an offset, the listing starts after each player's current item.
+        Without an offset, the listing starts after each player's current item. Each
+        player's entry is replaced by the listing response, so its details and items
+        always describe the same queue.
         """
         details = result.get("response")
         if not isinstance(details, dict):
@@ -1519,29 +1521,44 @@ class MusicAssistantTool:
             queue = details.get(player_id)
             if not isinstance(queue, dict):
                 continue
-            start = offset
-            if start is None:
-                current_index = queue.get("current_index")
-                start = current_index + 1 if type(current_index) is int else 0
-            try:
-                response = await self._async_call_service(
-                    domain="music_assistant",
-                    service="get_queue",
-                    service_data={"entity_id": player_id, "limit": limit, "offset": start},
-                    blocking=True,
-                    return_response=True,
-                )
-            except Exception:
-                _LOGGER.exception("Listing Music Assistant queue items failed")
+            listed = None
+            # Retry once if the queue moved on between reading its position and its items.
+            for _attempt in range(2):
+                start = offset
+                if start is None:
+                    current_index = queue.get("current_index")
+                    start = current_index + 1 if type(current_index) is int else 0
+                try:
+                    response = await self._async_call_service(
+                        domain="music_assistant",
+                        service="get_queue",
+                        service_data={"entity_id": player_id, "limit": limit, "offset": start},
+                        blocking=True,
+                        return_response=True,
+                    )
+                except Exception:
+                    _LOGGER.exception("Listing Music Assistant queue items failed")
+                    listed = None
+                    break
+                listed = response.get(player_id) if isinstance(response, dict) else None
+                if not isinstance(listed, dict) or not isinstance(listed.get("queue_items"), list):
+                    listed = None
+                    break
+                if offset is not None or (
+                    listed.get("queue_id") == queue.get("queue_id")
+                    and listed.get("current_index") == queue.get("current_index")
+                ):
+                    break
+                queue = listed
+            else:
+                listed = None
+            if listed is None:
                 failed.append(player_id)
                 continue
-            listed = response.get(player_id) if isinstance(response, dict) else None
-            queue_items = listed.get("queue_items") if isinstance(listed, dict) else None
-            if not isinstance(queue_items, list):
-                failed.append(player_id)
-                continue
-            queue["queue_items"] = self._serialize_service_response_value(queue_items)
-            queue["queue_items_offset"] = start
+            details[player_id] = {
+                **self._serialize_service_response_value(listed),
+                "queue_items_offset": start,
+            }
         rebuilt = self._format_music_assistant_response(
             "get_queue", details, "Music Assistant queue"
         )
@@ -2702,7 +2719,9 @@ class MusicAssistantTool:
         """Switch players to a source they list, such as a Music Assistant plugin source."""
         requested = source.strip() if isinstance(source, str) else ""
         if not requested:
-            return self._text_result("❌ Error: source is required for select_source.")
+            return self._text_result(
+                "❌ Error: source is required for select_source.", is_error=True
+            )
 
         groups: Dict[str, List[str]] = {}
         missing: List[str] = []
@@ -2727,10 +2746,13 @@ class MusicAssistantTool:
                 )
                 player_name = self._friendly_names_for_entities([player_id])[0]
                 lines.append(f"- {player_name}: {available or 'no selectable sources'}")
-            return self._text_result("\n".join(lines))
+            return self._text_result("\n".join(lines), is_error=True)
 
         if not self.hass.services.has_service("media_player", "select_source"):
-            return self._text_result("Home Assistant does not expose media_player.select_source.")
+            return self._text_result(
+                "❌ Error: Home Assistant does not expose media_player.select_source.",
+                is_error=True,
+            )
         completed: List[str] = []
         for name, player_ids in groups.items():
             try:
@@ -2747,7 +2769,7 @@ class MusicAssistantTool:
                 if completed:
                     switched = ", ".join(self._friendly_names_for_entities(completed))
                     text += f"\nAlready switched: {switched}. Do not repeat those."
-                return self._text_result(text)
+                return self._text_result(text, is_error=True)
             completed.extend(player_ids)
 
         target_text = ", ".join(self._friendly_names_for_entities(resolved_player_ids))

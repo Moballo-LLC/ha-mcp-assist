@@ -1762,6 +1762,38 @@ async def test_select_source_rejects_unlisted_sources(hass, monkeypatch, source)
 
     text = result["content"][0]["text"]
     assert calls == []
+    assert result["isError"] is True
     assert text.startswith("❌ Error")
     if source:
         assert "Kitchen Speaker: Music Assistant Queue" in text
+
+
+async def test_queue_listing_retries_when_the_queue_moves(hass, monkeypatch):
+    """Items always come from the same queue snapshot as the details shown with them."""
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+    calls = []
+
+    async def get_queue(call):
+        data = dict(call.data)
+        calls.append(data)
+        # The first details read is stale; the queue has moved to a new one since.
+        queue_id, index = ("q-old", 1) if len(calls) == 1 else ("q-new", 4)
+        queue = {"queue_id": queue_id, "items": 9, "current_index": index,
+                 "current_item": {"name": f"{queue_id} current"}}
+        if data.get("limit"):
+            queue["queue_items"] = [{"name": f"{queue_id} song {data['offset']}"}]
+        return {"media_player.kitchen": queue}
+
+    hass.services.async_register(
+        "music_assistant", "get_queue", get_queue, supports_response=SupportsResponse.ONLY
+    )
+    result = await tool.handle_call("get_music_assistant_queue", {"limit": 1})
+
+    assert [call.get("offset") for call in calls] == [None, 2, 5]
+    queue = result["response"]["media_player.kitchen"]
+    assert queue["queue_id"] == "q-new"
+    assert queue["queue_items"] == [{"name": "q-new song 5"}]
+    assert queue["queue_items_offset"] == 5
