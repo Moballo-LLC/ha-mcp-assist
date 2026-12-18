@@ -1513,3 +1513,255 @@ async def test_album_type_is_ignored_outside_album_reads(hass, monkeypatch, load
     assert shared_calls == []
     assert "album_types" not in calls[0]
     assert result["user_scope"]["scope"] == "user"
+
+
+def _player_on_server(hass, schema_version, entry_id="ma_native"):
+    entry = _loaded_entry_with_schema(hass, schema_version, entry_id)
+    er.async_get(hass).async_get_or_create(
+        "media_player", "music_assistant", f"{entry_id}_kitchen",
+        config_entry=entry, suggested_object_id="kitchen",
+    )
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("version", "schema_version", "enqueue", "native"),
+    [
+        ((2026, 12), 133, None, True),
+        ((2026, 12), 133, "replace", True),
+        ((2026, 12), 51, "play", True),
+        ((2026, 12), 50, None, False),
+        ((2026, 12), 133, "add", False),
+        ((2026, 12), 133, "next", False),
+        ((2026, 11), 133, None, False),
+    ],
+)
+async def test_play_passes_shuffle_natively_when_supported(
+    hass, monkeypatch, version, schema_version, enqueue, native
+):
+    entry = _player_on_server(hass, schema_version)
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = _stub_playback_services(hass, None)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", version[0])
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", version[1])
+    args = {"media_type": "playlist", "media_id": "library://playlist/3", "shuffle": True}
+    if enqueue:
+        args["enqueue"] = enqueue
+    try:
+        result = await tool.handle_call("play_music_assistant", args)
+    finally:
+        entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+    assert result["isError"] is False
+    assert "shuffle set to on" in result["content"][0]["text"].lower()
+    if native:
+        assert [name for name, _ in calls] == ["play"]
+        assert calls[0][1]["shuffle"] is True
+    else:
+        assert [name for name, _ in calls] == ["play", "shuffle"]
+        assert "shuffle" not in calls[0][1]
+
+
+@pytest.mark.parametrize(("minor", "supported"), [(10, False), (11, True), (12, True)])
+async def test_play_passes_start_item_on_supported_home_assistant(
+    hass, monkeypatch, minor, supported
+):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = _stub_playback_services(hass, None)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", minor)
+
+    result = await tool.handle_call("play_music_assistant", {
+        "media_type": "podcast", "media_id": "example_podcasts://podcast/1",
+        "start_item": " latest ",
+    })
+
+    assert result["isError"] is (not supported)
+    if supported:
+        assert calls[0][1]["start_item"] == "latest"
+        assert "Started from: latest" in result["content"][0]["text"]
+    else:
+        assert calls == []
+        assert "2026.11" in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    "media_id",
+    [
+        "spotify--a1B2c3://playlist/abc",
+        "radio_playlist://track/example_provider--x1/42",
+        "https://music.example.com/album/example",
+        "example_podcasts://podcast/https://feeds.example.com/show.xml",
+    ],
+)
+async def test_play_passes_any_provider_uri_without_search(hass, monkeypatch, media_id):
+    """Provider instances, plugin URIs, and URLs play as given, whatever is installed."""
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = _stub_playback_services(hass, None)
+
+    result = await tool.handle_call(
+        "play_music_assistant", {"media_type": "playlist", "media_id": media_id}
+    )
+
+    assert result["isError"] is False
+    assert [name for name, _ in calls] == ["play"]
+    assert calls[0][1]["media_id"] == media_id
+
+
+def _register_queue_service(hass, calls, *, current_index=2):
+    async def get_queue(call):
+        data = dict(call.data)
+        calls.append(data)
+        entity_id = data["entity_id"]
+        entity_id = entity_id[0] if isinstance(entity_id, list) else entity_id
+        queue = {
+            "queue_id": "q1",
+            "items": 6,
+            "current_index": current_index,
+            "current_item": {"name": "Current Song"},
+            "next_item": {"name": "Next Song"},
+        }
+        if data.get("limit"):
+            queue["queue_items"] = [
+                {"name": f"Song {index}"}
+                for index in range(data["offset"], min(6, data["offset"] + data["limit"]))
+            ]
+        return {entity_id: queue}
+
+    hass.services.async_register(
+        "music_assistant", "get_queue", get_queue, supports_response=SupportsResponse.ONLY
+    )
+
+
+async def test_queue_summary_counts_items_reported_as_a_number(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = []
+    _register_queue_service(hass, calls)
+
+    result = await tool.handle_call("get_music_assistant_queue", {"media_player": "Kitchen"})
+
+    text = result["content"][0]["text"]
+    assert result["isError"] is False
+    assert "6 queued items" in text and "next: Next Song" in text
+    assert [call.get("limit") for call in calls] == [None]
+    assert "user_scope" not in result
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_offset"),
+    [({"limit": 3}, 3), ({"limit": 3, "offset": 0}, 0), ({"offset": 1}, 1)],
+)
+async def test_queue_lists_upcoming_items_on_home_assistant_2026_12(
+    hass, monkeypatch, args, expected_offset
+):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = []
+    _register_queue_service(hass, calls)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+
+    with _as_user("user-a", "get_music_assistant_queue"):
+        result = await tool.handle_call("get_music_assistant_queue", args)
+
+    assert result["isError"] is False
+    assert calls[1] == {
+        "entity_id": "media_player.kitchen",
+        "limit": args.get("limit", ma_module.QUEUE_ITEMS_DEFAULT_LIMIT),
+        "offset": expected_offset,
+    }
+    queue = result["response"]["media_player.kitchen"]
+    assert queue["queue_items_offset"] == expected_offset
+    assert queue["queue_items"][0]["name"] == f"Song {expected_offset}"
+    assert f"listed from position {expected_offset}" in result["content"][0]["text"]
+    assert result["user_scope"]["scope"] == "user_or_shared"
+
+
+async def test_queue_items_degrade_to_details_on_older_home_assistant(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = []
+    _register_queue_service(hass, calls)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 11)
+
+    result = await tool.handle_call("get_music_assistant_queue", {"limit": 5})
+
+    assert result["isError"] is False
+    assert len(calls) == 1 and "limit" not in calls[0]
+    assert "needs Home Assistant 2026.12" in result["content"][0]["text"]
+    assert "queue_items" not in result["response"]["media_player.kitchen"]
+
+
+async def test_queue_item_failure_keeps_queue_details(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+
+    async def get_queue(call):
+        if call.data.get("limit"):
+            raise ValueError("listing failed")
+        return {"media_player.kitchen": {"items": 1, "current_item": {"name": "Only Song"}}}
+
+    hass.services.async_register(
+        "music_assistant", "get_queue", get_queue, supports_response=SupportsResponse.ONLY
+    )
+    result = await tool.handle_call("get_music_assistant_queue", {"limit": 2})
+
+    text = result["content"][0]["text"]
+    assert result["isError"] is False
+    assert "current: Only Song" in text
+    assert "could not be listed for Kitchen Speaker" in text
+
+
+def _register_select_source(hass, calls):
+    async def select_source(call):
+        calls.append(dict(call.data))
+
+    hass.services.async_register("media_player", "select_source", select_source)
+
+
+async def test_select_source_switches_to_a_listed_plugin_source(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    hass.states.async_set(
+        "media_player.kitchen", "idle",
+        {"source_list": ["Music Assistant Queue", "Spotify Connect", "Input: Bluetooth"]},
+    )
+    calls = []
+    _register_select_source(hass, calls)
+
+    result = await tool.handle_call(
+        "control_music_assistant_player",
+        {"action": "select_source", "source": " spotify connect "},
+    )
+
+    assert result["isError"] is False
+    assert calls == [{"source": "Spotify Connect", "entity_id": ["media_player.kitchen"]}]
+    assert "Spotify Connect" in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize("source", ["AirPlay Receiver", ""])
+async def test_select_source_rejects_unlisted_sources(hass, monkeypatch, source):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    hass.states.async_set(
+        "media_player.kitchen", "idle", {"source_list": ["Music Assistant Queue"]}
+    )
+    calls = []
+    _register_select_source(hass, calls)
+
+    result = await tool.handle_call(
+        "control_music_assistant_player", {"action": "select_source", "source": source}
+    )
+
+    text = result["content"][0]["text"]
+    assert calls == []
+    assert text.startswith("❌ Error")
+    if source:
+        assert "Kitchen Speaker: Music Assistant Queue" in text
