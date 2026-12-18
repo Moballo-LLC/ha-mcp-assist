@@ -1467,27 +1467,28 @@ class MusicAssistantTool:
             else self._coerce_int_arg(args.get("offset"), default=0, minimum=0, maximum=1_000_000)
         )
         items_supported = (MAJOR_VERSION, MINOR_VERSION) >= QUEUE_ITEMS_MIN_HA
-
-        result = await self._call_music_assistant_response_service(
-            service="get_queue",
-            service_data={"entity_id": resolved_player_ids},
-            summary_label="Music Assistant queue",
-        )
-        # Error results from this helper carry no response payload.
-        queue_read = "response" in result and not result.get("isError")
         notes = []
-        if items_requested and queue_read:
-            if items_supported:
-                listing_error = await self._add_music_assistant_queue_items(
-                    result, resolved_player_ids, limit, offset
-                )
-                if listing_error:
-                    notes.append(listing_error)
-            else:
+        if items_requested and items_supported:
+            # Read each player separately so one player without a queue does not
+            # hide the others.
+            result, listing_note = await self._list_music_assistant_queue_items(
+                resolved_player_ids, limit, offset
+            )
+            if listing_note:
+                notes.append(listing_note)
+        else:
+            result = await self._call_music_assistant_response_service(
+                service="get_queue",
+                service_data={"entity_id": resolved_player_ids},
+                summary_label="Music Assistant queue",
+            )
+            # Error results from this helper carry no response payload.
+            if items_requested and "response" in result and not result.get("isError"):
                 notes.append(
                     "Listing queue items needs Home Assistant 2026.12 or newer. "
                     "Only the current and next items are shown."
                 )
+        queue_read = "response" in result and not result.get("isError")
         if resolution_text:
             notes.append(resolution_text)
         if notes and result.get("content"):
@@ -1500,51 +1501,61 @@ class MusicAssistantTool:
             )
         return result
 
-    async def _add_music_assistant_queue_items(
+    async def _get_music_assistant_queue_for(
+        self, player_id: str, limit: int = 0, offset: int = 0
+    ) -> Dict[str, Any] | None:
+        """Read one player's queue, with items when a limit is given."""
+        service_data: Dict[str, Any] = {"entity_id": player_id}
+        if limit:
+            service_data.update(limit=limit, offset=offset)
+        try:
+            response = await self._async_call_service(
+                domain="music_assistant",
+                service="get_queue",
+                service_data=service_data,
+                blocking=True,
+                return_response=True,
+            )
+        except Exception:
+            _LOGGER.exception("Reading the Music Assistant queue failed")
+            return None
+        queue = response.get(player_id) if isinstance(response, dict) else None
+        if not isinstance(queue, dict):
+            return None
+        if limit and not isinstance(queue.get("queue_items"), list):
+            return None
+        return queue
+
+    async def _list_music_assistant_queue_items(
         self,
-        result: Dict[str, Any],
         player_ids: List[str],
         limit: int,
         offset: int | None,
-    ) -> str | None:
-        """List queue items for each player and rebuild the result around them.
+    ) -> Tuple[Dict[str, Any], str | None]:
+        """List queue items for each player, keeping details and items from one queue.
 
         Without an offset, the listing starts after each player's current item. Each
-        player's entry is replaced by the listing response, so its details and items
-        always describe the same queue.
+        player's entry is the listing response itself, so its details and items always
+        describe the same queue.
         """
-        details = result.get("response")
-        if not isinstance(details, dict):
-            return "Queue items could not be listed because the queue response was malformed."
+        details: Dict[str, Any] = {}
         failed = []
         for player_id in player_ids:
-            queue = details.get(player_id)
-            if not isinstance(queue, dict):
-                continue
             listed = None
+            start = offset if offset is not None else 0
+            queue = None if offset is not None else await self._get_music_assistant_queue_for(
+                player_id
+            )
+            if offset is None and queue is None:
+                failed.append(player_id)
+                continue
             # Retry once if the queue moved on between reading its position and its items.
             for _attempt in range(2):
-                start = offset
-                if start is None:
+                if offset is None:
                     current_index = queue.get("current_index")
                     start = current_index + 1 if type(current_index) is int else 0
-                try:
-                    response = await self._async_call_service(
-                        domain="music_assistant",
-                        service="get_queue",
-                        service_data={"entity_id": player_id, "limit": limit, "offset": start},
-                        blocking=True,
-                        return_response=True,
-                    )
-                except Exception:
-                    _LOGGER.exception("Listing Music Assistant queue items failed")
-                    listed = None
-                    break
-                listed = response.get(player_id) if isinstance(response, dict) else None
-                if not isinstance(listed, dict) or not isinstance(listed.get("queue_items"), list):
-                    listed = None
-                    break
-                if offset is not None or (
+                listed = await self._get_music_assistant_queue_for(player_id, limit, start)
+                if listed is None or offset is not None or (
                     listed.get("queue_id") == queue.get("queue_id")
                     and listed.get("current_index") == queue.get("current_index")
                 ):
@@ -1559,15 +1570,20 @@ class MusicAssistantTool:
                 **self._serialize_service_response_value(listed),
                 "queue_items_offset": start,
             }
-        rebuilt = self._format_music_assistant_response(
+
+        if not details:
+            names = ", ".join(self._friendly_names_for_entities(failed))
+            return self._text_result(
+                f"❌ Error: The Music Assistant queue could not be read for {names}.",
+                is_error=True,
+            ), None
+        result = self._format_music_assistant_response(
             "get_queue", details, "Music Assistant queue"
         )
-        result.clear()
-        result.update(rebuilt)
         if failed:
             names = ", ".join(self._friendly_names_for_entities(failed))
-            return f"Queue items could not be listed for {names}."
-        return None
+            return result, f"The queue could not be read for {names}."
+        return result, None
 
     async def tool_control_music_assistant_player(
         self,
@@ -2753,24 +2769,31 @@ class MusicAssistantTool:
                 "❌ Error: Home Assistant does not expose media_player.select_source.",
                 is_error=True,
             )
+        # One call per player, so a failure names exactly which players switched.
         completed: List[str] = []
+        failures: List[str] = []
         for name, player_ids in groups.items():
-            try:
-                await self._async_call_service(
-                    domain="media_player",
-                    service="select_source",
-                    service_data={"source": name, "entity_id": player_ids},
-                    blocking=True,
-                    return_response=False,
-                )
-            except Exception as err:
-                _LOGGER.exception("Music Assistant select_source failed")
-                text = f"❌ Error: Music Assistant select_source failed: {err}"
-                if completed:
-                    switched = ", ".join(self._friendly_names_for_entities(completed))
-                    text += f"\nAlready switched: {switched}. Do not repeat those."
-                return self._text_result(text, is_error=True)
-            completed.extend(player_ids)
+            for player_id in player_ids:
+                try:
+                    await self._async_call_service(
+                        domain="media_player",
+                        service="select_source",
+                        service_data={"source": name, "entity_id": [player_id]},
+                        blocking=True,
+                        return_response=False,
+                    )
+                except Exception as err:
+                    _LOGGER.exception("Music Assistant select_source failed")
+                    player_name = self._friendly_names_for_entities([player_id])[0]
+                    failures.append(f"{player_name}: {err}")
+                    continue
+                completed.append(player_id)
+        if failures:
+            text = "❌ Error: Music Assistant select_source failed for " + "; ".join(failures)
+            if completed:
+                switched = ", ".join(self._friendly_names_for_entities(completed))
+                text += f"\nAlready switched: {switched}. Do not repeat those."
+            return self._text_result(text, is_error=True)
 
         target_text = ", ".join(self._friendly_names_for_entities(resolved_player_ids))
         text_parts = [f"✅ Switched {target_text} to source {', '.join(groups)}."]

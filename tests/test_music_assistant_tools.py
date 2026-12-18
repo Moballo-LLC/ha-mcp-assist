@@ -1669,7 +1669,8 @@ async def test_queue_lists_upcoming_items_on_home_assistant_2026_12(
         result = await tool.handle_call("get_music_assistant_queue", args)
 
     assert result["isError"] is False
-    assert calls[1] == {
+    assert len(calls) == (2 if "offset" not in args else 1)
+    assert calls[-1] == {
         "entity_id": "media_player.kitchen",
         "limit": args.get("limit", ma_module.QUEUE_ITEMS_DEFAULT_LIMIT),
         "offset": expected_offset,
@@ -1697,16 +1698,29 @@ async def test_queue_items_degrade_to_details_on_older_home_assistant(hass, monk
     assert "queue_items" not in result["response"]["media_player.kitchen"]
 
 
-async def test_queue_item_failure_keeps_queue_details(hass, monkeypatch):
+async def test_one_player_without_a_queue_keeps_the_others(hass, monkeypatch):
     tool = MusicAssistantTool(hass)
-    _stub_target_resolution(tool, monkeypatch)
+
+    async def resolve(**_kwargs):
+        return ["media_player.kitchen", "media_player.den"], ""
+
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", resolve)
+    monkeypatch.setattr(
+        tool, "_friendly_names_for_entities",
+        lambda ids: [entity_id.split(".")[1].title() for entity_id in ids],
+    )
     monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
     monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
 
     async def get_queue(call):
+        entity_id = call.data["entity_id"]
+        if entity_id != "media_player.kitchen":
+            raise ValueError("no active queue")
+        queue = {"queue_id": "q1", "items": 1, "current_index": 0,
+                 "current_item": {"name": "Only Song"}}
         if call.data.get("limit"):
-            raise ValueError("listing failed")
-        return {"media_player.kitchen": {"items": 1, "current_item": {"name": "Only Song"}}}
+            queue["queue_items"] = []
+        return {entity_id: queue}
 
     hass.services.async_register(
         "music_assistant", "get_queue", get_queue, supports_response=SupportsResponse.ONLY
@@ -1716,7 +1730,49 @@ async def test_queue_item_failure_keeps_queue_details(hass, monkeypatch):
     text = result["content"][0]["text"]
     assert result["isError"] is False
     assert "current: Only Song" in text
-    assert "could not be listed for Kitchen Speaker" in text
+    assert "queue could not be read for Den" in text
+    assert list(result["response"]) == ["media_player.kitchen"]
+
+    async def resolve_den(**_kwargs):
+        return ["media_player.den"], ""
+
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", resolve_den)
+    result = await tool.handle_call("get_music_assistant_queue", {"limit": 2})
+    assert result["isError"] is True
+    assert "could not be read for Den" in result["content"][0]["text"]
+
+
+async def test_select_source_reports_each_players_outcome(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+
+    async def resolve(**_kwargs):
+        return ["media_player.kitchen", "media_player.den"], ""
+
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", resolve)
+    monkeypatch.setattr(
+        tool, "_friendly_names_for_entities",
+        lambda ids: [entity_id.split(".")[1].title() for entity_id in ids],
+    )
+    for entity_id in ("media_player.kitchen", "media_player.den"):
+        hass.states.async_set(entity_id, "idle", {"source_list": ["Spotify Connect"]})
+    calls = []
+
+    async def select_source(call):
+        calls.append(call.data["entity_id"])
+        if call.data["entity_id"] == ["media_player.den"]:
+            raise ValueError("player offline")
+
+    hass.services.async_register("media_player", "select_source", select_source)
+    result = await tool.handle_call(
+        "control_music_assistant_player",
+        {"action": "select_source", "source": "Spotify Connect"},
+    )
+
+    text = result["content"][0]["text"]
+    assert calls == [["media_player.kitchen"], ["media_player.den"]]
+    assert result["isError"] is True
+    assert "Den: player offline" in text
+    assert "Already switched: Kitchen" in text
 
 
 def _register_select_source(hass, calls):
