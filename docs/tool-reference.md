@@ -533,7 +533,7 @@ means the result came from the person's own account, `user_or_shared` means
 Home Assistant asked for the person but Music Assistant falls back to its
 shared default account when the person has no linked account, and `shared`
 explains why the shared account was used, including when the Music Assistant
-server is older than 2.11. Voice satellites and external MCP clients usually
+server a search used, or every server for playback, is older than 2.11. Voice satellites and external MCP clients usually
 carry no Home Assistant user, so they get the shared view. If Music Assistant
 refuses the personal library read, for example because the linked account may
 not read the library or Home Assistant's Music Assistant account may not act

@@ -1327,7 +1327,6 @@ async def test_play_reports_shared_on_music_assistant_before_2_11(
     assert result["user_scope"]["scope"] == expected
 
 
-
 def _loaded_entry_with_schema(hass, schema_version, entry_id):
     entry = _add_music_assistant_entry(hass, entry_id=entry_id)
     entry.mock_state(hass, ConfigEntryState.LOADED)
@@ -1369,3 +1368,31 @@ async def test_servers_lack_users_only_when_every_server_in_scope_is_old(
     finally:
         for entry in entries:
             entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+@pytest.mark.parametrize(("target", "expected"), [("ma_old", "shared"), ("ma_new", "user_or_shared")])
+async def test_search_scope_follows_the_server_it_used(hass, monkeypatch, target, expected):
+    entries = [
+        _loaded_entry_with_schema(hass, 65, "ma_old"),
+        _loaded_entry_with_schema(hass, 133, "ma_new"),
+    ]
+    tool = MusicAssistantTool(hass)
+
+    async def search(call):
+        return {"tracks": []}
+
+    hass.services.async_register(
+        "music_assistant", "search", search, supports_response=SupportsResponse.ONLY
+    )
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 11)
+    try:
+        with _as_user("user-a"):
+            result = await tool.handle_call(
+                "search_music_assistant", {"name": "Song", "config_entry_id": target}
+            )
+    finally:
+        for entry in entries:
+            entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    assert not result["isError"]
+    assert result["user_scope"]["scope"] == expected
