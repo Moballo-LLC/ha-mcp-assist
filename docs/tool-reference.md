@@ -520,7 +520,7 @@ results match that person where the installed versions support it:
 | Tool | Requesting user's view | Otherwise |
 | --- | --- | --- |
 | `get_music_assistant_library` (including `favorite` and `album_type`) | Music Assistant 2.11 or newer, Home Assistant 2026.8 or newer, and the Home Assistant user is linked to a Music Assistant account | Shared default account |
-| `search_music_assistant`, contextual search | Home Assistant 2026.11 or newer | Shared default account |
+| `search_music_assistant`, contextual search within an artist | Home Assistant 2026.11 or newer | Shared default account (always for searches within an album or playlist) |
 | `play_music_assistant` (including name lookup) | Home Assistant 2026.8 or newer for playback, 2026.11 or newer for name lookup | Shared default account |
 | Player controls, queue reads, and transfers | Home Assistant checks the user's entity permissions | Unchanged |
 
@@ -533,7 +533,7 @@ means the result came from the person's own account, `user_or_shared` means
 Home Assistant asked for the person but Music Assistant falls back to its
 shared default account when the person has no linked account, and `shared`
 explains why the shared account was used, including when the Music Assistant
-server a search used, or every server for playback, is older than 2.11. Voice satellites and external MCP clients usually
+server a search or playback used is older than 2.11. Voice satellites and external MCP clients usually
 carry no Home Assistant user, so they get the shared view. If Music Assistant
 refuses the personal library read, for example because the linked account may
 not read the library or Home Assistant's Music Assistant account may not act

@@ -11,6 +11,7 @@ from difflib import SequenceMatcher
 import json
 import logging
 import re
+from collections.abc import Collection
 from typing import Any, Dict, List, Tuple
 import unicodedata
 
@@ -907,8 +908,9 @@ class MusicAssistantTool:
         elif shuffle_requested:
             text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
-        user_scope = self._service_user_scope("play_media")
-        lookup_scope = self._service_user_scope("search")
+        player_entry_ids = self._player_config_entry_ids(resolved_player_ids) or None
+        user_scope = self._service_user_scope("play_media", player_entry_ids)
+        lookup_scope = self._service_user_scope("search", player_entry_ids)
         names_resolved = normalized_media_id != requested_media_id
         if (
             names_resolved
@@ -982,12 +984,7 @@ class MusicAssistantTool:
         if not self.hass.services.has_service("music_assistant", "search"):
             raise ValueError(f"Music Assistant search is unavailable. {guidance}")
 
-        registry = er.async_get(self.hass)
-        entry_ids = {
-            entry.config_entry_id
-            for entity_id in player_ids
-            if (entry := registry.async_get(entity_id)) is not None and entry.config_entry_id
-        }
+        entry_ids = self._player_config_entry_ids(player_ids)
         if len(entry_ids) > 1:
             raise ValueError(f"Playback targets span multiple Music Assistant instances. {guidance}")
         config_entry = self._resolve_music_assistant_instance(
@@ -1279,8 +1276,22 @@ class MusicAssistantTool:
                 is_error=result_error,
                 response=serialized,
             ),
-            self._service_user_scope("search_media", config_entry_id),
+            self._contextual_search_user_scope(config_entry_id, media_content_id),
         )
+
+    def _contextual_search_user_scope(
+        self, config_entry_id: str, media_content_id: str
+    ) -> Dict[str, str]:
+        """Describe a contextual search; album and playlist contents stay shared."""
+        if self._caller_context() is not None and any(
+            marker in str(media_content_id) for marker in ("album/", "playlist/")
+        ):
+            return self._shared_user_scope(
+                "home_assistant_unsupported",
+                "shared Music Assistant account (Home Assistant searches album and "
+                "playlist contents without the user).",
+            )
+        return self._service_user_scope("search_media", config_entry_id)
 
     async def tool_get_music_assistant_library(
         self,
@@ -1335,9 +1346,13 @@ class MusicAssistantTool:
                 "get_library", response, summary_label
             )
         else:
+            shared_data = dict(service_data)
+            if "album_type" in shared_data:
+                # Home Assistant's get_library schema takes a list of album types.
+                shared_data["album_type"] = [shared_data["album_type"]]
             result = await self._call_music_assistant_response_service(
                 service="get_library",
-                service_data=service_data,
+                service_data=shared_data,
                 summary_label=summary_label,
             )
         return self._with_user_scope(result, user_scope)
@@ -1689,7 +1704,7 @@ class MusicAssistantTool:
         )
 
     def _service_user_scope(
-        self, service: str, config_entry_id: str | None = None
+        self, service: str, config_entry_ids: str | Collection[str] | None = None
     ) -> Dict[str, str]:
         """Describe whose Music Assistant view a music_assistant service call used."""
         if self._caller_context() is None:
@@ -1701,7 +1716,7 @@ class MusicAssistantTool:
                 "shared Music Assistant account (this Home Assistant release does not "
                 "pass the user here).",
             )
-        if self._music_assistant_servers_lack_users(config_entry_id):
+        if self._music_assistant_servers_lack_users(config_entry_ids):
             return self._shared_user_scope(
                 "music_assistant_unsupported",
                 "shared Music Assistant account (Music Assistant before 2.11 has no "
@@ -1865,13 +1880,17 @@ class MusicAssistantTool:
             result["response"] = response
         return result
 
-    def _music_assistant_servers_lack_users(self, config_entry_id: str | None = None) -> bool:
+    def _music_assistant_servers_lack_users(
+        self, config_entry_ids: str | Collection[str] | None = None
+    ) -> bool:
         """Return True only when every loaded server in scope reports a pre-2.11 schema."""
+        if isinstance(config_entry_ids, str):
+            config_entry_ids = {config_entry_ids}
         schema_versions = []
         for entry in self._get_music_assistant_instances():
             if getattr(entry, "state", None) is not ConfigEntryState.LOADED:
                 continue
-            if config_entry_id is not None and entry.entry_id != config_entry_id:
+            if config_entry_ids is not None and entry.entry_id not in config_entry_ids:
                 continue
             mass = getattr(getattr(entry, "runtime_data", None), "mass", None)
             schema_version = getattr(getattr(mass, "server_info", None), "schema_version", None)
@@ -1881,6 +1900,15 @@ class MusicAssistantTool:
         return bool(schema_versions) and all(
             version < USER_LIBRARY_MIN_SCHEMA for version in schema_versions
         )
+
+    def _player_config_entry_ids(self, player_ids: List[str]) -> set[str]:
+        """Return the Music Assistant config entries behind the given players."""
+        registry = er.async_get(self.hass)
+        return {
+            entry.config_entry_id
+            for entity_id in player_ids
+            if (entry := registry.async_get(entity_id)) is not None and entry.config_entry_id
+        }
 
     def _get_music_assistant_instances(self) -> List[Any]:
         """Return configured Music Assistant config entries."""

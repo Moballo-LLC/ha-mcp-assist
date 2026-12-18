@@ -1396,3 +1396,97 @@ async def test_search_scope_follows_the_server_it_used(hass, monkeypatch, target
             entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
     assert not result["isError"]
     assert result["user_scope"]["scope"] == expected
+
+
+@pytest.mark.parametrize(
+    ("within_id", "within_type", "expected"),
+    [
+        ("library://album/1", "album", "shared"),
+        ("library://playlist/1", "playlist", "shared"),
+        ("library://artist/1", "artist", "user_or_shared"),
+    ],
+)
+async def test_contextual_album_and_playlist_searches_report_shared(
+    hass, monkeypatch, within_id, within_type, expected
+):
+    """Home Assistant searches album and playlist contents without the user."""
+    entry = _add_music_assistant_entry(hass)
+    tool = MusicAssistantTool(hass)
+    resolver = AsyncMock(return_value=(["media_player.office"], "Resolved Office"))
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", resolver)
+
+    async def search_media_service(call):
+        return {"media_player.office": {"result": []}}
+
+    hass.services.async_register(
+        "media_player", "search_media", search_media_service,
+        supports_response=SupportsResponse.ONLY,
+    )
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+    with _as_user("user-a", "search_music_assistant"):
+        result = await tool.handle_call(
+            "search_music_assistant",
+            {
+                "name": "track",
+                "config_entry_id": entry.entry_id,
+                "within_media_content_id": within_id,
+                "within_media_content_type": within_type,
+                "media_player": "Office",
+            },
+        )
+
+    assert result["isError"] is False
+    assert result["user_scope"]["scope"] == expected
+
+
+async def test_shared_library_fallback_sends_album_type_as_a_list(hass):
+    """Home Assistant's get_library schema takes a list of album types."""
+    _add_music_assistant_entry(hass)
+    calls = []
+    _register_shared_library_service(hass, calls)
+    tool = MusicAssistantTool(hass)
+
+    result = await tool.handle_call(
+        "get_music_assistant_library", {"media_type": "album", "album_type": "ep"}
+    )
+
+    assert not result["isError"]
+    assert calls[0][0]["album_type"] == ["ep"]
+
+
+async def test_play_scope_uses_the_targeted_players_server(hass, monkeypatch):
+    """An unrelated 2.11 server does not make a pre-2.11 player look per-user."""
+    entries = [
+        _loaded_entry_with_schema(hass, 65, "ma_old"),
+        _loaded_entry_with_schema(hass, 133, "ma_new"),
+    ]
+    er.async_get(hass).async_get_or_create(
+        "media_player", "music_assistant", "old_kitchen",
+        config_entry=entries[0], suggested_object_id="old_kitchen",
+    )
+    tool = MusicAssistantTool(hass)
+
+    async def resolve(**kwargs):
+        return ["media_player.old_kitchen"], "Resolved Old Kitchen"
+
+    async def play(call):
+        return None
+
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", resolve)
+    hass.services.async_register("music_assistant", "play_media", play)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 11)
+    try:
+        with _as_user("user-a", "play_music_assistant"):
+            result = await tool.handle_call(
+                "play_music_assistant",
+                {"media_type": "track", "media_id": "library://track/7",
+                 "media_player": "media_player.old_kitchen"},
+            )
+    finally:
+        for entry in entries:
+            entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    assert not result["isError"]
+    assert result["user_scope"]["scope"] == "shared"
+    assert result["user_scope"]["reason"] == "music_assistant_unsupported"
