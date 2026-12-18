@@ -1853,3 +1853,58 @@ async def test_queue_listing_retries_when_the_queue_moves(hass, monkeypatch):
     assert queue["queue_id"] == "q-new"
     assert queue["queue_items"] == [{"name": "q-new song 5"}]
     assert queue["queue_items_offset"] == 5
+
+
+async def test_queue_text_lists_tracks_and_notes_before_the_response(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+
+    async def resolve(**_kwargs):
+        return ["media_player.kitchen", "media_player.den"], ""
+
+    monkeypatch.setattr(tool, "_resolve_music_assistant_player_targets", resolve)
+    monkeypatch.setattr(
+        tool, "_friendly_names_for_entities",
+        lambda ids: [entity_id.split(".")[1].title() for entity_id in ids],
+    )
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+
+    async def get_queue(call):
+        if call.data["entity_id"] != "media_player.kitchen":
+            raise ValueError("no active queue")
+        queue = {"queue_id": "q1", "items": 9, "current_index": 1}
+        if call.data.get("limit"):
+            queue["queue_items"] = [
+                {"name": f"Song {index}", "media_item": {"uri": "x" * 500}}
+                for index in range(2, 2 + call.data["limit"])
+            ]
+        return {"media_player.kitchen": queue}
+
+    hass.services.async_register(
+        "music_assistant", "get_queue", get_queue, supports_response=SupportsResponse.ONLY
+    )
+    result = await tool.handle_call("get_music_assistant_queue", {"limit": 10})
+
+    text = result["content"][0]["text"]
+    preamble = text.split("Response:")[0]
+    assert "queue could not be read for Den" in preamble
+    assert "  2. Song 2" in preamble and "  11. Song 11" in preamble
+
+
+async def test_select_source_refuses_unavailable_players(hass, monkeypatch):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    hass.states.async_set(
+        "media_player.kitchen", "unavailable", {"source_list": ["Spotify Connect"]}
+    )
+    calls = []
+    _register_select_source(hass, calls)
+
+    result = await tool.handle_call(
+        "control_music_assistant_player",
+        {"action": "select_source", "source": "Spotify Connect"},
+    )
+
+    assert calls == []
+    assert result["isError"] is True
+    assert "Kitchen Speaker: unavailable" in result["content"][0]["text"]

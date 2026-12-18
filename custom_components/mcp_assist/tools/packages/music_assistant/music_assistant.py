@@ -664,11 +664,13 @@ def summarize_music_assistant_queue_response(response: Any) -> List[str]:
             if preview:
                 detail_parts.append(f"{label}: {preview}")
         queue_items = payload.get("queue_items")
+        start = payload.get("queue_items_offset", 0)
         if isinstance(queue_items, list):
-            detail_parts.append(
-                f"{len(queue_items)} listed from position {payload.get('queue_items_offset', 0)}"
-            )
+            detail_parts.append(f"{len(queue_items)} listed from position {start}")
         lines.append(f"- {key}: {'; '.join(detail_parts) or 'no queue details'}")
+        if isinstance(queue_items, list) and type(start) is int:
+            for position, item in enumerate(queue_items, start=start):
+                lines.append(f"  {position}. {describe_music_assistant_item(item) or 'unknown item'}")
     return lines
 
 
@@ -1492,7 +1494,9 @@ class MusicAssistantTool:
         if resolution_text:
             notes.append(resolution_text)
         if notes and result.get("content"):
-            result["content"][0]["text"] += "\n\n" + "\n".join(notes)
+            # Keep notes ahead of the verbose response so truncation cannot drop them.
+            head, separator, tail = result["content"][0]["text"].partition("\n")
+            result["content"][0]["text"] = "\n".join([head, *notes]) + separator + tail
 
         if items_requested and items_supported and queue_read:
             player_entry_ids = self._player_config_entry_ids(resolved_player_ids) or None
@@ -2743,7 +2747,11 @@ class MusicAssistantTool:
         missing: List[str] = []
         for player_id in resolved_player_ids:
             state_obj = self.hass.states.get(player_id)
-            source_list = state_obj.attributes.get("source_list") if state_obj else None
+            # Home Assistant silently skips unavailable targets, so never report them switched.
+            if state_obj is None or state_obj.state == "unavailable":
+                missing.append(player_id)
+                continue
+            source_list = state_obj.attributes.get("source_list")
             names = [name for name in source_list or [] if isinstance(name, str)]
             match = next((name for name in names if name == requested), None) or next(
                 (name for name in names if name.casefold() == requested.casefold()), None
@@ -2756,11 +2764,14 @@ class MusicAssistantTool:
             lines = [f"❌ Error: '{requested}' is not an available source for every target."]
             for player_id in missing:
                 state_obj = self.hass.states.get(player_id)
-                names = state_obj.attributes.get("source_list") if state_obj else None
+                player_name = self._friendly_names_for_entities([player_id])[0]
+                if state_obj is None or state_obj.state == "unavailable":
+                    lines.append(f"- {player_name}: unavailable")
+                    continue
+                names = state_obj.attributes.get("source_list")
                 available = ", ".join(
                     str(name) for name in (names or [])[:SOURCE_LIST_MAX_ITEMS]
                 )
-                player_name = self._friendly_names_for_entities([player_id])[0]
                 lines.append(f"- {player_name}: {available or 'no selectable sources'}")
             return self._text_result("\n".join(lines), is_error=True)
 

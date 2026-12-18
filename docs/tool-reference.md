@@ -527,11 +527,13 @@ set one. Listing items needs Home Assistant 2026.12 or newer; older releases
 return the queue details with a note.
 
 `list_music_assistant_players` shows each player's `source_list` when it has
-one. That list includes Music Assistant plugin sources (for example Spotify
-Connect or an AirPlay receiver, when installed) and player inputs.
+one: the sources Home Assistant currently advertises for that player, such as
+player inputs and Music Assistant plugin sources that can be started from the
+player. Passive plugin sources, such as a receiver that only plays when
+another device sends audio to it, are not listed and cannot be selected.
 `control_music_assistant_player` with `action: select_source` and a `source`
-from that list switches the player. A source a target does not list is refused
-and the available sources are returned.
+from that list switches the player. A source a target does not list, or an
+unavailable player, is refused and the available sources are returned.
 
 For a contextual follow-up, copy both `media_content_id` and
 `media_content_type` from a native media search result and pass them as
