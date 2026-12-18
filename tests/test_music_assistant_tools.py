@@ -1530,6 +1530,7 @@ def _player_on_server(hass, schema_version, entry_id="ma_native"):
         ((2026, 12), 133, None, True),
         ((2026, 12), 133, "replace", True),
         ((2026, 12), 51, "play", True),
+        ((2026, 12), 100, None, False),
         ((2026, 12), 50, None, False),
         ((2026, 12), 133, "add", True),
         ((2026, 12), 133, "next", True),
@@ -1930,6 +1931,31 @@ async def test_native_shuffle_off_on_a_radio_playlist_is_not_claimed(hass, monke
     assert result["isError"] is False
     assert "Shuffle set to off" not in text
     assert "always shuffles radio playlists" in text
+
+
+async def test_queued_play_is_not_reported_as_started(hass, monkeypatch):
+    entry = _player_on_server(hass, 133)
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    calls = _stub_playback_services(hass, None)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+    try:
+        result = await tool.handle_call("play_music_assistant", {
+            "media_type": "playlist", "media_id": "library://playlist/3",
+            "enqueue": "add", "start_item": "Example Song", "shuffle": False,
+        })
+    finally:
+        entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+    text = result["content"][0]["text"]
+    assert result["isError"] is False
+    assert calls[0][1]["shuffle"] is False
+    assert text.startswith("✅ Queued ")
+    assert "Started" not in text
+    assert "Queued from: Example Song" in text
+    assert "Shuffle set to off" not in text
+    assert "shuffle may stay on" in text
 
 
 async def test_select_source_does_not_confirm_a_player_that_went_unavailable(

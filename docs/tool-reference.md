@@ -506,16 +506,18 @@ and uses the selected players' Music Assistant instance.
 
 `play_music_assistant` accepts `shuffle`, `start_item`, and `radio_mode`.
 `start_item` picks the track or episode to start an album, playlist, or podcast
-from (its URI, ID, or part of its name; `latest` plays a podcast's newest
-episode). It needs Home Assistant 2026.11 or newer; older releases return an
+from (its URI or ID; playlists and podcasts also match part of its name;
+`latest` plays a podcast's newest episode). It needs Home Assistant 2026.11 or newer; older releases return an
 error before anything plays. On Home Assistant 2026.12 or newer, `shuffle` is
 passed to Music Assistant with the play request, so the first track is already
 shuffled: for every `enqueue` option with Music Assistant 2.11 or newer, and
-only when playback starts right away (`play`, `replace`, or no `enqueue`) with
-older servers that support it. Otherwise the tool keeps the earlier behavior
-and sets shuffle on the player after playback starts. Music Assistant always
-shuffles radio playlists, so asking for them in order is reported as a request
-rather than a change. `radio_mode` starts a radio of similar music seeded by
+only for `play` and `replace` with older servers that support it, because
+their default for an omitted `enqueue` may only queue the selection. Otherwise
+the tool keeps the earlier behavior and sets shuffle on the player after
+playback starts. Music Assistant always shuffles radio playlists and radio
+mixes, so asking for them in order, or adding to a queue that may hold one, is
+reported as a request rather than a change. With `add`, `next`, or
+`replace_next`, the result says the selection was queued rather than started. `radio_mode` starts a radio of similar music seeded by
 the selection; the selection itself may not play first.
 
 Music Assistant URIs from any installed provider or plugin, including provider

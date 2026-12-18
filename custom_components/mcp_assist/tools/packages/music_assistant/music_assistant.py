@@ -68,7 +68,8 @@ PLAY_SHUFFLE_MIN_HA = (2026, 12)
 PLAY_SHUFFLE_MIN_SCHEMA = 51
 # Enqueue options that start playback right away. Before Music Assistant 2.11 only
 # these take a native shuffle; 2.11 also shuffles a batch queued next or added.
-PLAY_NOW_ENQUEUE_OPTIONS = (None, "play", "replace")
+PLAY_NOW_ENQUEUE_OPTIONS = ("play", "replace")
+QUEUE_ONLY_ENQUEUE_OPTIONS = ("add", "next", "replace_next")
 QUEUE_ITEMS_DEFAULT_LIMIT = 10
 QUEUE_ITEMS_MAX_LIMIT = 50
 SOURCE_LIST_MAX_ITEMS = 25
@@ -212,8 +213,8 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": (
                         "Optional track or episode to start an album, playlist, or podcast "
-                        "from: its URI, ID, or part of its name. Use latest for a podcast's "
-                        "newest episode."
+                        "from: its URI or ID. Playlists and podcasts also match part of its "
+                        "name. Use latest for a podcast's newest episode."
                     ),
                 },
                 "radio_mode": {
@@ -982,12 +983,16 @@ class MusicAssistantTool:
             else str(requested_media_id)
         )
 
-        text_parts = [
-            f"✅ Started Music Assistant playback for {description_text} on {target_text}.",
-            f"Media type: {media_type}",
-        ]
+        queued_only = service_data.get("enqueue") in QUEUE_ONLY_ENQUEUE_OPTIONS
+        if queued_only:
+            headline = f"✅ Queued {description_text} on {target_text} in Music Assistant."
+        else:
+            headline = (
+                f"✅ Started Music Assistant playback for {description_text} on {target_text}."
+            )
+        text_parts = [headline, f"Media type: {media_type}"]
         if start_item:
-            text_parts.append(f"Started from: {start_item}")
+            text_parts.append(f"{'Queued' if queued_only else 'Started'} from: {start_item}")
         if resolution_text:
             text_parts.append(resolution_text)
         if shuffle_error:
@@ -1000,10 +1005,11 @@ class MusicAssistantTool:
             dynamic = radio_mode is True or any(
                 str(item).startswith("radio_playlist://") for item in media_ids
             )
-            if native_shuffle and not shuffle and dynamic:
+            if native_shuffle and not shuffle and (dynamic or queued_only):
+                # A radio mix that stays active keeps its locked shuffle.
                 text_parts.append(
                     "Asked Music Assistant to play in order, but it always shuffles radio "
-                    "playlists, so shuffle may stay on."
+                    "playlists and radio mixes, so shuffle may stay on."
                 )
             else:
                 text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
