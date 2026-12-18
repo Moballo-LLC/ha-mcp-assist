@@ -477,8 +477,8 @@ integration is installed and the tool family is enabled.
 | `list_music_assistant_instances` | List configured Music Assistant instances |
 | `search_music_assistant` | Search Music Assistant tracks, albums, artists, playlists, radio, audiobooks, and podcasts |
 | `get_music_assistant_library` | Browse Music Assistant library content |
-| `get_music_assistant_queue` | Inspect a player queue |
-| `control_music_assistant_player` | Pause, resume, skip, seek, adjust volume, shuffle, repeat, or clear queues |
+| `get_music_assistant_queue` | Inspect a player queue, including upcoming items |
+| `control_music_assistant_player` | Pause, resume, skip, seek, adjust volume, shuffle, repeat, clear queues, or switch a player's source |
 | `transfer_music_assistant_queue` | Move an active queue to another Music Assistant player |
 
 Use player names, areas, floors, labels, or entity IDs to narrow ambiguous
@@ -504,6 +504,42 @@ human-readable name is searched while canonical URIs and numeric IDs remain
 direct. Name resolution searches at most 20 results with a 25-second timeout
 and uses the selected players' Music Assistant instance.
 
+`play_music_assistant` accepts `shuffle`, `start_item`, and `radio_mode`.
+`start_item` picks the track or episode to start an album, playlist, or podcast
+from (its URI or ID; playlists and podcasts also match part of its name;
+`latest` plays a podcast's newest episode). It needs Home Assistant 2026.11 or newer; older releases return an
+error before anything plays. On Home Assistant 2026.12 or newer, `shuffle` is
+passed to Music Assistant with the play request, so the first track is already
+shuffled: for every `enqueue` option with Music Assistant 2.11 or newer, and
+only for `play` and `replace` with older servers that support it, because
+their default for an omitted `enqueue` may only queue the selection. Otherwise
+the tool keeps the earlier behavior and sets shuffle on the player after
+playback starts. Music Assistant always shuffles radio playlists and radio
+mixes, so asking for them in order, or adding to a queue that may hold one, is
+reported as a request rather than a change. With `add`, `next`, or
+`replace_next`, the result says the selection was queued rather than started. `radio_mode` starts a radio of similar music seeded by
+the selection; the selection itself may not play first.
+
+Music Assistant URIs from any installed provider or plugin, including provider
+instance prefixes such as `spotify--a1B2c3://...`, dynamic URIs, and plain
+URLs, play as given without a search. Content from providers that are not
+installed returns Music Assistant's own error.
+
+`get_music_assistant_queue` returns the queue size, current item, and next
+item. Pass `limit` (1 to 50) to also list queue items: by default it lists the
+items after the current one, or from `offset` (0 is the first item) when you
+set one. Listing items needs Home Assistant 2026.12 or newer; older releases
+return the queue details with a note.
+
+`list_music_assistant_players` shows each player's `source_list` when it has
+one: the sources Home Assistant currently advertises for that player, such as
+player inputs and Music Assistant plugin sources that can be started from the
+player. Passive plugin sources, such as a receiver that only plays when
+another device sends audio to it, are not listed and cannot be selected.
+`control_music_assistant_player` with `action: select_source` and a `source`
+from that list switches the player. A source a target does not list, or an
+unavailable player, is refused and the available sources are returned.
+
 For a contextual follow-up, copy both `media_content_id` and
 `media_content_type` from a native media search result and pass them as
 `within_media_content_id` and `within_media_content_type`; select a player when
@@ -522,7 +558,8 @@ results match that person where the installed versions support it:
 | `get_music_assistant_library` (including `favorite` and `album_type`) | Music Assistant 2.11 or newer, Home Assistant 2026.8 or newer, and the Home Assistant user is linked to a Music Assistant account | Shared default account |
 | `search_music_assistant`, contextual search within an artist | Home Assistant 2026.11 or newer | Shared default account (always for searches within an album or playlist) |
 | `play_music_assistant` (including name lookup) | Home Assistant 2026.8 or newer for playback, 2026.11 or newer for name lookup | Shared default account |
-| Player controls, queue reads, and transfers | Home Assistant checks the user's entity permissions | Unchanged |
+| Queue item listing (`limit`) | Home Assistant 2026.12 or newer with Music Assistant 2.11 or newer | Shared default account |
+| Player controls, queue details, and transfers | Home Assistant checks the user's entity permissions | Unchanged |
 
 Music Assistant links a Home Assistant user to its own account after that
 person opens Music Assistant from the Home Assistant sidebar or signs in with

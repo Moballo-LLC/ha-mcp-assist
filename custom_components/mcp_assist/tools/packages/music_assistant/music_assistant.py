@@ -58,7 +58,21 @@ CALLER_SCOPED_SERVICE_MIN_HA = {
     "play_media": (2026, 8),
     "search": (2026, 11),
     "search_media": (2026, 11),
+    "get_queue": (2026, 12),
 }
+# Home Assistant releases whose music_assistant services accept these fields.
+QUEUE_ITEMS_MIN_HA = (2026, 12)
+PLAY_START_ITEM_MIN_HA = (2026, 11)
+PLAY_SHUFFLE_MIN_HA = (2026, 12)
+# music-assistant-client refuses play_media shuffle below this server schema.
+PLAY_SHUFFLE_MIN_SCHEMA = 51
+# Enqueue options that start playback right away. Before Music Assistant 2.11 only
+# these take a native shuffle; 2.11 also shuffles a batch queued next or added.
+PLAY_NOW_ENQUEUE_OPTIONS = ("play", "replace")
+QUEUE_ONLY_ENQUEUE_OPTIONS = ("add", "next", "replace_next")
+QUEUE_ITEMS_DEFAULT_LIMIT = 10
+QUEUE_ITEMS_MAX_LIMIT = 50
+SOURCE_LIST_MAX_ITEMS = 25
 MUSIC_ASSISTANT_SCHEMAS_MODULE = ".".join(
     ("homeassistant", "components", "music_assistant", "schemas")
 )
@@ -193,11 +207,23 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "shuffle": {
                     "type": "boolean",
-                    "description": "Optional shuffle state to apply after starting playback.",
+                    "description": "Optional. true plays shuffled, false plays in order.",
+                },
+                "start_item": {
+                    "type": "string",
+                    "description": (
+                        "Optional track or episode to start an album, playlist, or podcast "
+                        "from: its URI or ID. Playlists and podcasts also match part of its "
+                        "name. Use latest for a podcast's newest episode."
+                    ),
                 },
                 "radio_mode": {
                     "type": "boolean",
-                    "description": "Optional Music Assistant radio mode flag.",
+                    "description": (
+                        "Optional. true starts a Music Assistant radio of similar music seeded "
+                        "by the selection; the selection itself may not play first. Omit it to "
+                        "play exactly the requested item."
+                    ),
                 },
                 "enqueue": {
                     "type": "string",
@@ -398,6 +424,17 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     ],
                     "description": "Optional Music Assistant player entity_id, friendly name, or alias.",
                 },
+                "limit": {
+                    "type": "integer",
+                    "description": (
+                        f"Optional number of queue items to list (1-{QUEUE_ITEMS_MAX_LIMIT}). "
+                        "Lists upcoming items after the current one unless offset is set."
+                    ),
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Optional queue position to list from (0 is the first item). Needs limit.",
+                },
             },
             "required": [],
             "additionalProperties": False,
@@ -406,7 +443,7 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "control_music_assistant_player",
         "description": "Control Music Assistant playback, queue settings, and volume for resolved Music Assistant players. Use this instead of generic media_player services when the target is managed by Music Assistant.",
-        "llmDescription": "Pause, resume, skip, stop, seek, adjust volume, mute, shuffle, repeat, or clear Music Assistant queues.",
+        "llmDescription": "Pause, resume, skip, stop, seek, adjust volume, mute, shuffle, repeat, clear Music Assistant queues, or switch a player's source.",
         "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "type": "object",
@@ -429,6 +466,7 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "shuffle",
                         "repeat",
                         "clear_queue",
+                        "select_source",
                     ],
                     "description": "The Music Assistant control action to perform.",
                 },
@@ -485,6 +523,13 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["off", "one", "all"],
                     "description": "Required for repeat. Repeat mode to apply to the queue.",
+                },
+                "source": {
+                    "type": "string",
+                    "description": (
+                        "Required for select_source. A name from the player's source_list, "
+                        "such as a Music Assistant plugin source or an input."
+                    ),
                 },
             },
             "required": ["action"],
@@ -614,13 +659,24 @@ def summarize_music_assistant_queue_response(response: Any) -> List[str]:
 
     lines = ["Summary:"]
     for key, payload in queue_payloads:
-        items = payload.get("items") or []
-        current_item = payload.get("current_item")
-        detail_parts = [f"{len(items)} queued item{'s' if len(items) != 1 else ''}"]
-        current_preview = describe_music_assistant_item(current_item)
-        if current_preview:
-            detail_parts.append(f"current: {current_preview}")
-        lines.append(f"- {key}: {'; '.join(detail_parts)}")
+        # Home Assistant reports items as a count; accept a list from older shapes too.
+        items = payload.get("items")
+        item_count = len(items) if isinstance(items, list) else items
+        detail_parts = []
+        if type(item_count) is int:
+            detail_parts.append(f"{item_count} queued item{'s' if item_count != 1 else ''}")
+        for label, field in (("current", "current_item"), ("next", "next_item")):
+            preview = describe_music_assistant_item(payload.get(field))
+            if preview:
+                detail_parts.append(f"{label}: {preview}")
+        queue_items = payload.get("queue_items")
+        start = payload.get("queue_items_offset", 0)
+        if isinstance(queue_items, list):
+            detail_parts.append(f"{len(queue_items)} listed from position {start}")
+        lines.append(f"- {key}: {'; '.join(detail_parts) or 'no queue details'}")
+        if isinstance(queue_items, list) and type(start) is int:
+            for position, item in enumerate(queue_items, start=start):
+                lines.append(f"  {position}. {describe_music_assistant_item(item) or 'unknown item'}")
     return lines
 
 
@@ -768,6 +824,15 @@ class MusicAssistantTool:
             return self._text_result("❌ Error: media_id is required.", is_error=True)
         requested_media_id = normalized_media_id
 
+        start_item = args.get("start_item")
+        start_item = start_item.strip() if isinstance(start_item, str) else ""
+        if start_item and (MAJOR_VERSION, MINOR_VERSION) < PLAY_START_ITEM_MIN_HA:
+            return self._text_result(
+                "❌ Error: start_item needs Home Assistant 2026.11 or newer. "
+                "Play without start_item, or play the track or episode itself.",
+                is_error=True,
+            )
+
         try:
             resolved_player_ids, resolution_text = await self._resolve_music_assistant_player_targets(
                 area=args.get("area"),
@@ -834,9 +899,30 @@ class MusicAssistantTool:
         radio_mode = args.get("radio_mode")
         if isinstance(radio_mode, bool):
             service_data["radio_mode"] = radio_mode
+        if start_item:
+            service_data["start_item"] = start_item
 
         shuffle = args.get("shuffle")
         shuffle_requested = isinstance(shuffle, bool)
+        target_entry_ids = self._player_config_entry_ids(resolved_player_ids)
+        native_shuffle = (
+            shuffle_requested
+            and (MAJOR_VERSION, MINOR_VERSION) >= PLAY_SHUFFLE_MIN_HA
+            and (
+                self._music_assistant_servers_reach_schema(
+                    USER_LIBRARY_MIN_SCHEMA, target_entry_ids
+                )
+                or (
+                    service_data.get("enqueue") in PLAY_NOW_ENQUEUE_OPTIONS
+                    and self._music_assistant_servers_reach_schema(
+                        PLAY_SHUFFLE_MIN_SCHEMA, target_entry_ids
+                    )
+                )
+            )
+        )
+        if native_shuffle:
+            # Music Assistant applies it with the new queue, before the first track.
+            service_data["shuffle"] = shuffle
         media_description = str(args.get("media_description") or "").strip()
 
         self._publish_progress(
@@ -862,7 +948,8 @@ class MusicAssistantTool:
             return self._text_result(f"❌ Error: {error_msg}", is_error=True)
 
         shuffle_error = None
-        if shuffle_requested and self.hass.services.has_service("media_player", "shuffle_set"):
+        fallback_shuffle = shuffle_requested and not native_shuffle
+        if fallback_shuffle and self.hass.services.has_service("media_player", "shuffle_set"):
             try:
                 await self._async_call_service(
                     domain="media_player",
@@ -877,7 +964,7 @@ class MusicAssistantTool:
             except Exception:
                 _LOGGER.exception("Shuffle failed after Music Assistant playback started")
                 shuffle_error = "Setting shuffle failed. Retry only the shuffle action."
-        elif shuffle_requested:
+        elif fallback_shuffle:
             shuffle_error = "Shuffle is unavailable on this installation."
 
         self._publish_progress(
@@ -896,17 +983,36 @@ class MusicAssistantTool:
             else str(requested_media_id)
         )
 
-        text_parts = [
-            f"✅ Started Music Assistant playback for {description_text} on {target_text}.",
-            f"Media type: {media_type}",
-        ]
+        queued_only = service_data.get("enqueue") in QUEUE_ONLY_ENQUEUE_OPTIONS
+        if queued_only:
+            headline = f"✅ Queued {description_text} on {target_text} in Music Assistant."
+        else:
+            headline = (
+                f"✅ Started Music Assistant playback for {description_text} on {target_text}."
+            )
+        text_parts = [headline, f"Media type: {media_type}"]
+        if start_item:
+            text_parts.append(f"{'Queued' if queued_only else 'Started'} from: {start_item}")
         if resolution_text:
             text_parts.append(resolution_text)
         if shuffle_error:
             text_parts.append("Playback targets: " + ", ".join(resolved_player_ids))
             text_parts.append(f"{shuffle_error} Do not repeat playback.")
         elif shuffle_requested:
-            text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
+            media_ids = normalized_media_id if isinstance(normalized_media_id, list) else [
+                normalized_media_id
+            ]
+            dynamic = radio_mode is True or any(
+                str(item).startswith("radio_playlist://") for item in media_ids
+            )
+            if native_shuffle and not shuffle and (dynamic or queued_only):
+                # A radio mix that stays active keeps its locked shuffle.
+                text_parts.append(
+                    "Asked Music Assistant to play in order, but it always shuffles radio "
+                    "playlists and radio mixes, so shuffle may stay on."
+                )
+            else:
+                text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
         player_entry_ids = self._player_config_entry_ids(resolved_player_ids) or None
         user_scope = self._service_user_scope("play_media", player_entry_ids)
@@ -1380,16 +1486,138 @@ class MusicAssistantTool:
         except ValueError as err:
             return self._text_result(f"❌ Error: {err}")
 
-        result = await self._call_music_assistant_response_service(
-            service="get_queue",
-            service_data={"entity_id": resolved_player_ids},
-            summary_label="Music Assistant queue",
+        items_requested = args.get("limit") is not None or args.get("offset") is not None
+        limit = self._coerce_int_arg(
+            args.get("limit"),
+            default=QUEUE_ITEMS_DEFAULT_LIMIT,
+            minimum=1,
+            maximum=QUEUE_ITEMS_MAX_LIMIT,
         )
+        offset = (
+            None
+            if args.get("offset") is None
+            else self._coerce_int_arg(args.get("offset"), default=0, minimum=0, maximum=1_000_000)
+        )
+        items_supported = (MAJOR_VERSION, MINOR_VERSION) >= QUEUE_ITEMS_MIN_HA
+        notes = []
+        if items_requested and items_supported:
+            # Read each player separately so one player without a queue does not
+            # hide the others.
+            result, listing_note = await self._list_music_assistant_queue_items(
+                resolved_player_ids, limit, offset
+            )
+            if listing_note:
+                notes.append(listing_note)
+        else:
+            result = await self._call_music_assistant_response_service(
+                service="get_queue",
+                service_data={"entity_id": resolved_player_ids},
+                summary_label="Music Assistant queue",
+            )
+            # Error results from this helper carry no response payload.
+            if items_requested and "response" in result and not result.get("isError"):
+                notes.append(
+                    "Listing queue items needs Home Assistant 2026.12 or newer. "
+                    "Only the current and next items are shown."
+                )
+        queue_read = "response" in result and not result.get("isError")
+        if resolution_text:
+            notes.append(resolution_text)
+        if notes and result.get("content"):
+            # Keep notes ahead of the verbose response so truncation cannot drop them.
+            head, separator, tail = result["content"][0]["text"].partition("\n")
+            result["content"][0]["text"] = "\n".join([head, *notes]) + separator + tail
 
-        if resolution_text and result.get("content"):
-            result["content"][0]["text"] += f"\n\n{resolution_text}"
-
+        if items_requested and items_supported and queue_read:
+            player_entry_ids = self._player_config_entry_ids(resolved_player_ids) or None
+            return self._with_user_scope(
+                result, self._service_user_scope("get_queue", player_entry_ids)
+            )
         return result
+
+    async def _get_music_assistant_queue_for(
+        self, player_id: str, limit: int = 0, offset: int = 0
+    ) -> Dict[str, Any] | None:
+        """Read one player's queue, with items when a limit is given."""
+        service_data: Dict[str, Any] = {"entity_id": player_id}
+        if limit:
+            service_data.update(limit=limit, offset=offset)
+        try:
+            response = await self._async_call_service(
+                domain="music_assistant",
+                service="get_queue",
+                service_data=service_data,
+                blocking=True,
+                return_response=True,
+            )
+        except Exception:
+            _LOGGER.exception("Reading the Music Assistant queue failed")
+            return None
+        queue = response.get(player_id) if isinstance(response, dict) else None
+        if not isinstance(queue, dict):
+            return None
+        if limit and not isinstance(queue.get("queue_items"), list):
+            return None
+        return queue
+
+    async def _list_music_assistant_queue_items(
+        self,
+        player_ids: List[str],
+        limit: int,
+        offset: int | None,
+    ) -> Tuple[Dict[str, Any], str | None]:
+        """List queue items for each player, keeping details and items from one queue.
+
+        Without an offset, the listing starts after each player's current item. Each
+        player's entry is the listing response itself, so its details and items always
+        describe the same queue.
+        """
+        details: Dict[str, Any] = {}
+        failed = []
+        for player_id in player_ids:
+            listed = None
+            start = offset if offset is not None else 0
+            queue = None if offset is not None else await self._get_music_assistant_queue_for(
+                player_id
+            )
+            if offset is None and queue is None:
+                failed.append(player_id)
+                continue
+            # Retry once if the queue moved on between reading its position and its items.
+            for _attempt in range(2):
+                if offset is None:
+                    current_index = queue.get("current_index")
+                    start = current_index + 1 if type(current_index) is int else 0
+                listed = await self._get_music_assistant_queue_for(player_id, limit, start)
+                if listed is None or offset is not None or (
+                    listed.get("queue_id") == queue.get("queue_id")
+                    and listed.get("current_index") == queue.get("current_index")
+                ):
+                    break
+                queue = listed
+            else:
+                listed = None
+            if listed is None:
+                failed.append(player_id)
+                continue
+            details[player_id] = {
+                **self._serialize_service_response_value(listed),
+                "queue_items_offset": start,
+            }
+
+        if not details:
+            names = ", ".join(self._friendly_names_for_entities(failed))
+            return self._text_result(
+                f"❌ Error: The Music Assistant queue could not be read for {names}.",
+                is_error=True,
+            ), None
+        result = self._format_music_assistant_response(
+            "get_queue", details, "Music Assistant queue"
+        )
+        if failed:
+            names = ", ".join(self._friendly_names_for_entities(failed))
+            return result, f"The queue could not be read for {names}."
+        return result, None
 
     async def tool_control_music_assistant_player(
         self,
@@ -1413,9 +1641,10 @@ class MusicAssistantTool:
             "shuffle",
             "repeat",
             "clear_queue",
+            "select_source",
         }:
             return self._text_result(
-                "❌ Error: action must be one of pause, resume, toggle, stop, next, previous, seek, skip, set_volume, volume_up, volume_down, mute, shuffle, repeat, or clear_queue."
+                "❌ Error: action must be one of pause, resume, toggle, stop, next, previous, seek, skip, set_volume, volume_up, volume_down, mute, shuffle, repeat, clear_queue, or select_source."
             )
 
         try:
@@ -1465,6 +1694,12 @@ class MusicAssistantTool:
             return await self._skip_music_assistant_players(
                 resolved_player_ids=resolved_player_ids,
                 seconds=seconds,
+                resolution_text=resolution_text,
+            )
+        elif action == "select_source":
+            return await self._select_music_assistant_source(
+                resolved_player_ids=resolved_player_ids,
+                source=args.get("source"),
                 resolution_text=resolution_text,
             )
         elif action == "set_volume":
@@ -1883,10 +2118,10 @@ class MusicAssistantTool:
             result["response"] = response
         return result
 
-    def _music_assistant_servers_lack_users(
+    def _music_assistant_schema_versions(
         self, config_entry_ids: str | Collection[str] | None = None
-    ) -> bool:
-        """Return True only when every loaded server in scope reports a pre-2.11 schema."""
+    ) -> List[int] | None:
+        """Return the schema of every loaded server in scope, or None if any is unknown."""
         if isinstance(config_entry_ids, str):
             config_entry_ids = {config_entry_ids}
         schema_versions = []
@@ -1898,10 +2133,30 @@ class MusicAssistantTool:
             mass = getattr(getattr(entry, "runtime_data", None), "mass", None)
             schema_version = getattr(getattr(mass, "server_info", None), "schema_version", None)
             if type(schema_version) is not int:
-                return False
+                return None
             schema_versions.append(schema_version)
+        return schema_versions
+
+    def _music_assistant_servers_lack_users(
+        self, config_entry_ids: str | Collection[str] | None = None
+    ) -> bool:
+        """Return True only when every loaded server in scope reports a pre-2.11 schema."""
+        schema_versions = self._music_assistant_schema_versions(config_entry_ids)
         return bool(schema_versions) and all(
             version < USER_LIBRARY_MIN_SCHEMA for version in schema_versions
+        )
+
+    def _music_assistant_servers_reach_schema(
+        self, minimum: int, config_entry_ids: Collection[str]
+    ) -> bool:
+        """Return True only when every targeted server is loaded and at least this schema."""
+        if not config_entry_ids:
+            return False
+        schema_versions = self._music_assistant_schema_versions(config_entry_ids)
+        return (
+            schema_versions is not None
+            and len(schema_versions) == len(set(config_entry_ids))
+            and all(version >= minimum for version in schema_versions)
         )
 
     def _player_config_entry_ids(self, player_ids: List[str]) -> set[str]:
@@ -2020,6 +2275,11 @@ class MusicAssistantTool:
                     entity_info[attr] = self._serialize_service_response_value(
                         state_obj.attributes.get(attr)
                     )
+            source_list = state_obj.attributes.get("source_list")
+            if isinstance(source_list, (list, tuple)) and source_list:
+                entity_info["source_list"] = [
+                    str(name) for name in source_list[:SOURCE_LIST_MAX_ITEMS]
+                ]
 
             catalog.append(
                 {
@@ -2498,6 +2758,100 @@ class MusicAssistantTool:
         if resolution_text:
             text_parts.append(resolution_text)
         return self._text_result("\n".join(text_parts))
+
+    async def _select_music_assistant_source(
+        self,
+        *,
+        resolved_player_ids: List[str],
+        source: Any,
+        resolution_text: str,
+    ) -> Dict[str, Any]:
+        """Switch players to a source they list, such as a Music Assistant plugin source."""
+        requested = source.strip() if isinstance(source, str) else ""
+        if not requested:
+            return self._text_result(
+                "❌ Error: source is required for select_source.", is_error=True
+            )
+
+        groups: Dict[str, List[str]] = {}
+        missing: List[str] = []
+        for player_id in resolved_player_ids:
+            state_obj = self.hass.states.get(player_id)
+            # Home Assistant silently skips unavailable targets, so never report them switched.
+            if state_obj is None or state_obj.state == "unavailable":
+                missing.append(player_id)
+                continue
+            source_list = state_obj.attributes.get("source_list")
+            names = [name for name in source_list or [] if isinstance(name, str)]
+            match = next((name for name in names if name == requested), None) or next(
+                (name for name in names if name.casefold() == requested.casefold()), None
+            )
+            if match is None:
+                missing.append(player_id)
+            else:
+                groups.setdefault(match, []).append(player_id)
+        if missing:
+            lines = [f"❌ Error: '{requested}' is not an available source for every target."]
+            for player_id in missing:
+                state_obj = self.hass.states.get(player_id)
+                player_name = self._friendly_names_for_entities([player_id])[0]
+                if state_obj is None or state_obj.state == "unavailable":
+                    lines.append(f"- {player_name}: unavailable")
+                    continue
+                names = state_obj.attributes.get("source_list")
+                available = ", ".join(
+                    str(name) for name in (names or [])[:SOURCE_LIST_MAX_ITEMS]
+                )
+                lines.append(f"- {player_name}: {available or 'no selectable sources'}")
+            return self._text_result("\n".join(lines), is_error=True)
+
+        if not self.hass.services.has_service("media_player", "select_source"):
+            return self._text_result(
+                "❌ Error: Home Assistant does not expose media_player.select_source.",
+                is_error=True,
+            )
+        # One call per player, so a failure names exactly which players switched.
+        # Home Assistant silently skips unavailable targets, so check before and after.
+        completed: List[str] = []
+        failures: List[str] = []
+        for name, player_ids in groups.items():
+            for player_id in player_ids:
+                player_name = self._friendly_names_for_entities([player_id])[0]
+                if self._player_unavailable(player_id):
+                    failures.append(f"{player_name}: unavailable")
+                    continue
+                try:
+                    await self._async_call_service(
+                        domain="media_player",
+                        service="select_source",
+                        service_data={"source": name, "entity_id": [player_id]},
+                        blocking=True,
+                        return_response=False,
+                    )
+                except Exception as err:
+                    _LOGGER.exception("Music Assistant select_source failed")
+                    failures.append(f"{player_name}: {err}")
+                    continue
+                if self._player_unavailable(player_id):
+                    failures.append(f"{player_name}: became unavailable, switch not confirmed")
+                    continue
+                completed.append(player_id)
+        if failures:
+            text = "❌ Error: Music Assistant select_source failed for " + "; ".join(failures)
+            if completed:
+                switched = ", ".join(self._friendly_names_for_entities(completed))
+                text += f"\nAlready switched: {switched}. Do not repeat those."
+            return self._text_result(text, is_error=True)
+
+        target_text = ", ".join(self._friendly_names_for_entities(resolved_player_ids))
+        text_parts = [f"✅ Switched {target_text} to source {', '.join(groups)}."]
+        if resolution_text:
+            text_parts.append(resolution_text)
+        return self._text_result("\n".join(text_parts))
+
+    def _player_unavailable(self, player_id: str) -> bool:
+        state_obj = self.hass.states.get(player_id)
+        return state_obj is None or state_obj.state == "unavailable"
 
     async def _skip_music_assistant_players(
         self,
