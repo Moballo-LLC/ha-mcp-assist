@@ -1490,3 +1490,26 @@ async def test_play_scope_uses_the_targeted_players_server(hass, monkeypatch):
     assert not result["isError"]
     assert result["user_scope"]["scope"] == "shared"
     assert result["user_scope"]["reason"] == "music_assistant_unsupported"
+
+
+async def test_album_type_is_ignored_outside_album_reads(hass, monkeypatch, loaded_ma_entry):
+    _install_fake_music_assistant_modules(monkeypatch)
+    calls = []
+
+    async def get_library_tracks(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    loaded_ma_entry(schema_version=133, get_library_tracks=get_library_tracks)
+    shared_calls = []
+    _register_shared_library_service(hass, shared_calls)
+    tool = MusicAssistantTool(hass)
+
+    with _as_user("user-a", "get_music_assistant_library"):
+        result = await tool.handle_call(
+            "get_music_assistant_library", {"media_type": "track", "album_type": "ep"}
+        )
+
+    assert shared_calls == []
+    assert "album_types" not in calls[0]
+    assert result["user_scope"]["scope"] == "user"

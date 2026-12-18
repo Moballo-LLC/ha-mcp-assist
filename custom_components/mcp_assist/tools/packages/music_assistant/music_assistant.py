@@ -1323,6 +1323,9 @@ class MusicAssistantTool:
             ),
         }
         for key in ("search", "order_by", "album_type"):
+            if key == "album_type" and media_type != "album":
+                # Home Assistant ignores album_type outside album reads.
+                continue
             value = args.get(key)
             if isinstance(value, str):
                 value = value.strip()
@@ -2516,6 +2519,14 @@ class MusicAssistantTool:
                     f"❌ Error: {entity_id} does not expose a current media_position for skip."
                 )
             seek_positions[entity_id] = max(0, int(current_position) + seconds)
+
+        # Each player is sought separately, so refuse before moving any of them.
+        if not await self._caller_can_control(list(seek_positions)):
+            return self._text_result(
+                "❌ Error: the requesting user cannot control every selected Music "
+                "Assistant player.",
+                is_error=True,
+            )
 
         self._publish_progress(
             "tool_start",
