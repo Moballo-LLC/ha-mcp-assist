@@ -1215,7 +1215,9 @@ class MusicAssistantTool:
             service_data=service_data,
             summary_label=f"Music Assistant search for {name}",
         )
-        return self._with_user_scope(result, self._service_user_scope("search"))
+        return self._with_user_scope(
+            result, self._service_user_scope("search", config_entry.entry_id)
+        )
 
     async def _search_music_assistant_within_result(
         self,
@@ -1277,7 +1279,7 @@ class MusicAssistantTool:
                 is_error=result_error,
                 response=serialized,
             ),
-            self._service_user_scope("search_media"),
+            self._service_user_scope("search_media", config_entry_id),
         )
 
     async def tool_get_music_assistant_library(
@@ -1686,7 +1688,9 @@ class MusicAssistantTool:
             "shared Music Assistant account (no Home Assistant user on this request).",
         )
 
-    def _service_user_scope(self, service: str) -> Dict[str, str]:
+    def _service_user_scope(
+        self, service: str, config_entry_id: str | None = None
+    ) -> Dict[str, str]:
         """Describe whose Music Assistant view a music_assistant service call used."""
         if self._caller_context() is None:
             return self._no_user_scope()
@@ -1697,7 +1701,7 @@ class MusicAssistantTool:
                 "shared Music Assistant account (this Home Assistant release does not "
                 "pass the user here).",
             )
-        if self._music_assistant_servers_lack_users():
+        if self._music_assistant_servers_lack_users(config_entry_id):
             return self._shared_user_scope(
                 "music_assistant_unsupported",
                 "shared Music Assistant account (Music Assistant before 2.11 has no "
@@ -1861,11 +1865,13 @@ class MusicAssistantTool:
             result["response"] = response
         return result
 
-    def _music_assistant_servers_lack_users(self) -> bool:
-        """Return True only when every loaded server reports a pre-2.11 schema."""
+    def _music_assistant_servers_lack_users(self, config_entry_id: str | None = None) -> bool:
+        """Return True only when every loaded server in scope reports a pre-2.11 schema."""
         schema_versions = []
         for entry in self._get_music_assistant_instances():
             if getattr(entry, "state", None) is not ConfigEntryState.LOADED:
+                continue
+            if config_entry_id is not None and entry.entry_id != config_entry_id:
                 continue
             mass = getattr(getattr(entry, "runtime_data", None), "mass", None)
             schema_version = getattr(getattr(mass, "server_info", None), "schema_version", None)

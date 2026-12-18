@@ -1325,3 +1325,47 @@ async def test_play_reports_shared_on_music_assistant_before_2_11(
 
     assert not result["isError"]
     assert result["user_scope"]["scope"] == expected
+
+
+
+def _loaded_entry_with_schema(hass, schema_version, entry_id):
+    entry = _add_music_assistant_entry(hass, entry_id=entry_id)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    entry.runtime_data = SimpleNamespace(
+        mass=SimpleNamespace(server_info=SimpleNamespace(schema_version=schema_version))
+    )
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("loaded", "unloaded", "selected", "expected"),
+    [
+        ([], [], None, False),
+        ([None], [], None, False),
+        (["text"], [], None, False),
+        ([65], [], None, True),
+        ([65, 133], [], None, False),
+        ([65], [133], None, True),
+        ([65, 133], [], 0, True),
+        ([65, 133], [], 1, False),
+    ],
+)
+async def test_servers_lack_users_only_when_every_server_in_scope_is_old(
+    hass, loaded, unloaded, selected, expected
+):
+    entries = [
+        _loaded_entry_with_schema(hass, version, f"ma_loaded_{index}")
+        for index, version in enumerate(loaded)
+    ]
+    for index, version in enumerate(unloaded):
+        entry = _add_music_assistant_entry(hass, entry_id=f"ma_unloaded_{index}")
+        entry.runtime_data = SimpleNamespace(
+            mass=SimpleNamespace(server_info=SimpleNamespace(schema_version=version))
+        )
+    tool = MusicAssistantTool(hass)
+    try:
+        entry_id = entries[selected].entry_id if selected is not None else None
+        assert tool._music_assistant_servers_lack_users(entry_id) is expected
+    finally:
+        for entry in entries:
+            entry.mock_state(hass, ConfigEntryState.NOT_LOADED)

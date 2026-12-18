@@ -527,16 +527,17 @@ results match that person where the installed versions support it:
 Music Assistant links a Home Assistant user to its own account after that
 person opens Music Assistant from the Home Assistant sidebar or signs in with
 Home Assistant. Home Assistant 2026.8 matches playback to a Music Assistant user
-by name; 2026.9 and newer use the link. Successful search, library, and playback results include a
-`user_scope` field and a `User scope:` line: `user` means the result came from
-the person's own account, `user_or_shared` means Home Assistant asked for the
-person but Music Assistant falls back to its shared default account when the
-person has no linked account, and `shared` explains why the shared account was
-used, including when every connected Music Assistant server is older than 2.11. Voice satellites and external MCP clients usually carry no Home Assistant
-user, so they get the shared view. If Music Assistant refuses the personal
-library read, for example because the linked account may not read the library
-or Home Assistant's Music Assistant account may not act for other users, the
-tool returns an error instead of the shared view.
+by name; 2026.9 and newer use the link. Successful search, library, and
+playback results include a `user_scope` field and a `User scope:` line: `user`
+means the result came from the person's own account, `user_or_shared` means
+Home Assistant asked for the person but Music Assistant falls back to its
+shared default account when the person has no linked account, and `shared`
+explains why the shared account was used, including when the Music Assistant
+server is older than 2.11. Voice satellites and external MCP clients usually
+carry no Home Assistant user, so they get the shared view. If Music Assistant
+refuses the personal library read, for example because the linked account may
+not read the library or Home Assistant's Music Assistant account may not act
+for other users, the tool returns an error instead of the shared view.
 
 Moving a queue with `transfer_music_assistant_queue` stops and clears the
 source queue, so a non-administrator must name a `source_media_player` they
