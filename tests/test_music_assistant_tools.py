@@ -1531,8 +1531,9 @@ def _player_on_server(hass, schema_version, entry_id="ma_native"):
         ((2026, 12), 133, "replace", True),
         ((2026, 12), 51, "play", True),
         ((2026, 12), 50, None, False),
-        ((2026, 12), 133, "add", False),
-        ((2026, 12), 133, "next", False),
+        ((2026, 12), 133, "add", True),
+        ((2026, 12), 133, "next", True),
+        ((2026, 12), 100, "next", False),
         ((2026, 11), 133, None, False),
     ],
 )
@@ -1908,3 +1909,48 @@ async def test_select_source_refuses_unavailable_players(hass, monkeypatch):
     assert calls == []
     assert result["isError"] is True
     assert "Kitchen Speaker: unavailable" in result["content"][0]["text"]
+
+
+async def test_native_shuffle_off_on_a_radio_playlist_is_not_claimed(hass, monkeypatch):
+    entry = _player_on_server(hass, 133)
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    _stub_playback_services(hass, None)
+    monkeypatch.setattr(ma_module, "MAJOR_VERSION", 2026)
+    monkeypatch.setattr(ma_module, "MINOR_VERSION", 12)
+    try:
+        result = await tool.handle_call("play_music_assistant", {
+            "media_type": "playlist", "media_id": "radio_playlist://track/example/1",
+            "shuffle": False,
+        })
+    finally:
+        entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+    text = result["content"][0]["text"]
+    assert result["isError"] is False
+    assert "Shuffle set to off" not in text
+    assert "always shuffles radio playlists" in text
+
+
+async def test_select_source_does_not_confirm_a_player_that_went_unavailable(
+    hass, monkeypatch
+):
+    tool = MusicAssistantTool(hass)
+    _stub_target_resolution(tool, monkeypatch)
+    hass.states.async_set("media_player.kitchen", "idle", {"source_list": ["Spotify Connect"]})
+
+    async def select_source(call):
+        hass.states.async_set(
+            "media_player.kitchen", "unavailable", {"source_list": ["Spotify Connect"]}
+        )
+
+    hass.services.async_register("media_player", "select_source", select_source)
+    result = await tool.handle_call(
+        "control_music_assistant_player",
+        {"action": "select_source", "source": "Spotify Connect"},
+    )
+
+    text = result["content"][0]["text"]
+    assert result["isError"] is True
+    assert "switch not confirmed" in text
+    assert "Already switched" not in text

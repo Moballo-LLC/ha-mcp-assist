@@ -66,7 +66,8 @@ PLAY_START_ITEM_MIN_HA = (2026, 11)
 PLAY_SHUFFLE_MIN_HA = (2026, 12)
 # music-assistant-client refuses play_media shuffle below this server schema.
 PLAY_SHUFFLE_MIN_SCHEMA = 51
-# Enqueue options that start playback right away; only these take a native shuffle.
+# Enqueue options that start playback right away. Before Music Assistant 2.11 only
+# these take a native shuffle; 2.11 also shuffles a batch queued next or added.
 PLAY_NOW_ENQUEUE_OPTIONS = (None, "play", "replace")
 QUEUE_ITEMS_DEFAULT_LIMIT = 10
 QUEUE_ITEMS_MAX_LIMIT = 50
@@ -217,7 +218,11 @@ MUSIC_ASSISTANT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "radio_mode": {
                     "type": "boolean",
-                    "description": "Optional. true keeps playing similar music after the selection (Music Assistant radio).",
+                    "description": (
+                        "Optional. true starts a Music Assistant radio of similar music seeded "
+                        "by the selection; the selection itself may not play first. Omit it to "
+                        "play exactly the requested item."
+                    ),
                 },
                 "enqueue": {
                     "type": "string",
@@ -898,13 +903,20 @@ class MusicAssistantTool:
 
         shuffle = args.get("shuffle")
         shuffle_requested = isinstance(shuffle, bool)
+        target_entry_ids = self._player_config_entry_ids(resolved_player_ids)
         native_shuffle = (
             shuffle_requested
-            and service_data.get("enqueue") in PLAY_NOW_ENQUEUE_OPTIONS
             and (MAJOR_VERSION, MINOR_VERSION) >= PLAY_SHUFFLE_MIN_HA
-            and self._music_assistant_servers_reach_schema(
-                PLAY_SHUFFLE_MIN_SCHEMA,
-                self._player_config_entry_ids(resolved_player_ids),
+            and (
+                self._music_assistant_servers_reach_schema(
+                    USER_LIBRARY_MIN_SCHEMA, target_entry_ids
+                )
+                or (
+                    service_data.get("enqueue") in PLAY_NOW_ENQUEUE_OPTIONS
+                    and self._music_assistant_servers_reach_schema(
+                        PLAY_SHUFFLE_MIN_SCHEMA, target_entry_ids
+                    )
+                )
             )
         )
         if native_shuffle:
@@ -982,7 +994,19 @@ class MusicAssistantTool:
             text_parts.append("Playback targets: " + ", ".join(resolved_player_ids))
             text_parts.append(f"{shuffle_error} Do not repeat playback.")
         elif shuffle_requested:
-            text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
+            media_ids = normalized_media_id if isinstance(normalized_media_id, list) else [
+                normalized_media_id
+            ]
+            dynamic = radio_mode is True or any(
+                str(item).startswith("radio_playlist://") for item in media_ids
+            )
+            if native_shuffle and not shuffle and dynamic:
+                text_parts.append(
+                    "Asked Music Assistant to play in order, but it always shuffles radio "
+                    "playlists, so shuffle may stay on."
+                )
+            else:
+                text_parts.append(f"Shuffle set to {'on' if shuffle else 'off'}.")
 
         player_entry_ids = self._player_config_entry_ids(resolved_player_ids) or None
         user_scope = self._service_user_scope("play_media", player_entry_ids)
@@ -2781,10 +2805,15 @@ class MusicAssistantTool:
                 is_error=True,
             )
         # One call per player, so a failure names exactly which players switched.
+        # Home Assistant silently skips unavailable targets, so check before and after.
         completed: List[str] = []
         failures: List[str] = []
         for name, player_ids in groups.items():
             for player_id in player_ids:
+                player_name = self._friendly_names_for_entities([player_id])[0]
+                if self._player_unavailable(player_id):
+                    failures.append(f"{player_name}: unavailable")
+                    continue
                 try:
                     await self._async_call_service(
                         domain="media_player",
@@ -2795,8 +2824,10 @@ class MusicAssistantTool:
                     )
                 except Exception as err:
                     _LOGGER.exception("Music Assistant select_source failed")
-                    player_name = self._friendly_names_for_entities([player_id])[0]
                     failures.append(f"{player_name}: {err}")
+                    continue
+                if self._player_unavailable(player_id):
+                    failures.append(f"{player_name}: became unavailable, switch not confirmed")
                     continue
                 completed.append(player_id)
         if failures:
@@ -2811,6 +2842,10 @@ class MusicAssistantTool:
         if resolution_text:
             text_parts.append(resolution_text)
         return self._text_result("\n".join(text_parts))
+
+    def _player_unavailable(self, player_id: str) -> bool:
+        state_obj = self.hass.states.get(player_id)
+        return state_obj is None or state_obj.state == "unavailable"
 
     async def _skip_music_assistant_players(
         self,
