@@ -131,9 +131,11 @@ before respx loads, as the official harness requires.
 `default` and `latest` both resolve the newest stable Core release and matching
 harness dynamically. An exact Core target remains available for reproduction;
 `--expected-harness` additionally checks a specific harness version. The
-installer resolves dependencies together, reads conversation dependencies from
-the selected Core manifest, runs `pip check`, and verifies installed Core and
-harness metadata against the snapshot.
+installer reads the conversation, Bluetooth and USB requirements from the
+installed Core manifests. Both test plugins initialize Bluetooth fixtures even
+when testing unrelated integrations. Using Core's transport versions keeps
+those fixtures compatible as PyPI changes. The installer runs `pip check` and
+verifies installed Core and harness metadata against the snapshot.
 
 Each row saves an environment artifact before installation containing the exact
 Core version, harness package/version, and Python minor. Installation uses that

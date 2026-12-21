@@ -205,21 +205,29 @@ def install_environment(environment: dict) -> None:
     # The plugins supply overlapping fixtures and must never be loaded together.
     subprocess.run([sys.executable, "-m", "pip", "uninstall", "--yes", other_package],
                    check=True)
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt") as requirements:
-        requirements.write("\n".join(common) + "\n")
-        requirements.flush()
-        subprocess.run([sys.executable, "-m", "pip", "install", "-r", requirements.name,
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt") as common_file:
+        common_file.write("\n".join(common) + "\n")
+        common_file.flush()
+        subprocess.run([sys.executable, "-m", "pip", "install", "-r", common_file.name,
                         f"homeassistant=={environment['homeassistant']}",
                         f"{package}=={environment['harness']}"], check=True)
     spec = importlib.util.find_spec("homeassistant")
     if spec is None or spec.origin is None:
         raise ValueError("Installed Home Assistant package was not found")
-    manifest = Path(spec.origin).parent / "components" / "conversation" / "manifest.json"
-    conversation_requirements = json.loads(manifest.read_text())["requirements"]
-    if not isinstance(conversation_requirements, list) or not all(isinstance(r, str) for r in conversation_requirements):
-        raise ValueError("Invalid Core conversation dependency manifest")
-    if conversation_requirements:
-        subprocess.run([sys.executable, "-m", "pip", "install", *conversation_requirements], check=True)
+    # Both harnesses load Bluetooth fixtures even for non-Bluetooth tests.
+    # Resolve their transport stack against this Core, not the newest PyPI API.
+    components = Path(spec.origin).parent / "components"
+    requirements = []
+    for domain in ("conversation", "bluetooth", "usb"):
+        manifest = components / domain / "manifest.json"
+        dependencies = json.loads(manifest.read_text()).get("requirements")
+        if not isinstance(dependencies, list) or not all(
+            isinstance(item, str) and item and not item.startswith("-") for item in dependencies
+        ):
+            raise ValueError(f"Invalid Core {domain} dependency manifest")
+        requirements.extend(dependencies)
+    if requirements:
+        subprocess.run([sys.executable, "-m", "pip", "install", *requirements], check=True)
     subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
     from homeassistant.const import __version__ as actual_ha
     installed_metadata = {"info": {"requires_dist": importlib.metadata.requires(package)}}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -223,9 +224,15 @@ def test_install_keeps_pair_in_one_resolution_and_reads_selected_core_dependenci
     root.mkdir()
     (root / "requirements_test.txt").write_text("pytest-homeassistant\nruff>=0.17\n")
     package = tmp_path / "homeassistant"
-    manifest = package / "components" / "conversation" / "manifest.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"requirements": ["hassil==3.12.1", "gazetteer-matcher==1.1.0"]}))
+    dependencies = {
+        "conversation": ["hassil==3.12.1", "gazetteer-matcher==1.1.0"],
+        "bluetooth": ["habluetooth==7.1.2", "bleak==3.0.2"],
+        "usb": ["serialx==1.11.0"],
+    }
+    for domain, requirements in dependencies.items():
+        manifest = package / "components" / domain / "manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"requirements": requirements}))
     calls = []
     common = []
 
@@ -243,14 +250,15 @@ def test_install_keeps_pair_in_one_resolution_and_reads_selected_core_dependenci
     monkeypatch.setattr(core_const, "__version__", "2026.10.1")
     monkeypatch.setattr(setup.importlib.metadata, "requires", lambda _: ["homeassistant==2026.10.1"])
     setup.install_environment({"homeassistant": "2026.10.1", "harness": harness,
-                               "harness_package": harness_package, "python": "3.14"})
+                               "harness_package": harness_package,
+                               "python": f"{sys.version_info.major}.{sys.version_info.minor}"})
     other_package = setup.HARNESS if harness_package == setup.OFFICIAL_HARNESS else setup.OFFICIAL_HARNESS
     assert calls[0][-3:] == ["uninstall", "--yes", other_package]
     assert "homeassistant==2026.10.1" in calls[1]
     assert f"{harness_package}=={harness}" in calls[1]
     assert setup.HARNESS not in common[0]
     assert setup.OFFICIAL_HARNESS not in common[0]
-    assert calls[2][-2:] == ["hassil==3.12.1", "gazetteer-matcher==1.1.0"]
+    assert calls[2][4:] == [item for group in dependencies.values() for item in group]
     assert calls[3][-1] == "check"
 
 
